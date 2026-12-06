@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Open Discord Links in Harmony",
+  "description": "Open supported links clicked on Discord web pages in the Harmony desktop app.",
+  "version": "1.0.0",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://discord.com/*",
+        "https://www.discord.com/*",
+        "https://canary.discord.com/*",
+        "https://ptb.discord.com/*",
+        "https://discordapp.com/*",
+        "https://canary.discordapp.com/*"
+      ],
+      "js": ["discord-links.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

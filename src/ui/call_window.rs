@@ -9,15 +9,14 @@ pub(super) struct Popout {
 pub(super) fn bind(window: &YapfastWindow, adapter: &Rc<RefCell<Adapter>>) {
     let weak = Rc::downgrade(adapter);
     window.on_pop_out_call(move || {
-        if let Some(adapter) = weak.upgrade() {
-            let mut adapter = adapter.borrow_mut();
-            if let Some(window) = adapter.window.upgrade()
-                && let Err(error) = adapter.open_call_window(&window)
-            {
-                window.set_notice(format!("Could not open the call window. {error}").into());
-            }
+        let Some(adapter) = weak.upgrade() else { return };
+        let Some(window) = adapter.borrow().window.upgrade() else { return };
+        if let Err(error) = open(&adapter, &window) {
+            window.set_notice(format!("Could not open the call window. {error}").into());
         }
     });
+    let weak = Rc::downgrade(adapter);
+    window.on_dock_call(move || defer_close(&weak, true));
     let weak = Rc::downgrade(adapter);
     window.on_popout_share_sources_ready(move || {
         if let Some(adapter) = weak.upgrade() {
@@ -48,21 +47,62 @@ pub(super) fn bind(window: &YapfastWindow, adapter: &Rc<RefCell<Adapter>>) {
     });
 }
 
-impl Adapter {
-    fn open_call_window(&mut self, window: &YapfastWindow) -> Result<()> {
-        let voice = &self.app.state.voice;
-        let Some(room) = voice.room.clone().filter(|_| voice.active()) else {
-            return Ok(());
-        };
-        if let Some(popout) = &self.call_window {
-            popout.view.window().set_minimized(false);
-            popout
-                .view
-                .window()
-                .with_winit_window(|native| native.focus_window());
+fn open(adapter: &Rc<RefCell<Adapter>>, window: &YapfastWindow) -> Result<()> {
+    let existing = {
+        let a = adapter.borrow();
+        if !a.app.state.voice.active() {
             return Ok(());
         }
-        let view = CallWindow::new()?;
+        a.call_window.as_ref().map(|popout| popout.view.clone_strong())
+    };
+    if let Some(view) = existing {
+        view.window().set_minimized(false);
+        view.window().with_winit_window(|native| native.focus_window());
+        return Ok(());
+    }
+    // Creating the component may flush pending changes from the main window.
+    let view = CallWindow::new()?;
+    if !adapter.borrow_mut().attach_call_window(window, view.clone_strong()) {
+        return Ok(());
+    }
+    if let Err(error) = view.show() {
+        adapter.borrow_mut().close_call_window(window);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn defer_close(adapter: &std::rc::Weak<RefCell<Adapter>>, return_to_call: bool) {
+    let adapter = adapter.clone();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        let Some(adapter) = adapter.upgrade() else {
+            return;
+        };
+        let mut adapter = adapter.borrow_mut();
+        if adapter.call_window.is_none() {
+            return;
+        }
+        if let Some(main) = adapter.window.upgrade() {
+            adapter.close_call_window(&main);
+        } else {
+            adapter.hide_call_window();
+        }
+        drop(adapter);
+        if return_to_call {
+            shell::return_to_call();
+        }
+    });
+}
+
+impl Adapter {
+    fn attach_call_window(&mut self, window: &YapfastWindow, view: CallWindow) -> bool {
+        let voice = &self.app.state.voice;
+        let Some(room) = voice.room.clone().filter(|_| voice.active()) else {
+            return false;
+        };
+        if self.call_window.is_some() {
+            return false;
+        }
         let update_input = self.updates.input_clock();
         view.window().on_winit_window_event(move |_, event| {
             release_updates::record_input(&update_input, event);
@@ -142,25 +182,10 @@ impl Adapter {
             },
         );
         let weak = self.weak.clone();
-        let close = move |reopen: bool| {
-            let weak = weak.clone();
-            slint::Timer::single_shot(Duration::ZERO, move || {
-                if let Some(adapter) = weak.upgrade() {
-                    let mut a = adapter.borrow_mut();
-                    if let Some(main) = a.window.upgrade() {
-                        a.close_call_window(&main);
-                    }
-                    drop(a);
-                    if reopen {
-                        shell::return_to_call();
-                    }
-                }
-            });
-        };
-        let return_call = close.clone();
-        view.on_return_call(move || return_call(true));
+        view.on_return_call(move || defer_close(&weak, true));
+        let weak = self.weak.clone();
         view.window().on_close_requested(move || {
-            close(false);
+            defer_close(&weak, false);
             slint::CloseRequestResponse::KeepWindowShown
         });
         self.call_window = Some(Popout {
@@ -170,21 +195,19 @@ impl Adapter {
         });
         window.invoke_exit_call_fullscreen();
         self.sync_call_window(window);
-        let popout = self.call_window.as_ref().expect("opening an active call");
-        if let Err(error) = popout.view.show() {
-            self.close_call_window(window);
-            return Err(error.into());
-        }
-        window.set_call_popped(true);
-        Ok(())
+        true
     }
 
-    pub(super) fn close_call_window(&mut self, window: &YapfastWindow) {
+    fn hide_call_window(&mut self) {
         if let Some(popout) = self.call_window.take()
             && let Err(error) = popout.view.hide()
         {
             tracing::warn!(%error, "could not hide the call window");
         }
+    }
+
+    pub(super) fn close_call_window(&mut self, window: &YapfastWindow) {
+        self.hide_call_window();
         window.set_share_picker_in_call_window(false);
         window.set_call_popped(false);
         callbacks::place_videos(self, window);
@@ -261,11 +284,10 @@ mod tests {
             .as_weak();
         window.invoke_pop_out_call();
         assert!(first.upgrade().is_some());
-        {
-            let mut a = adapter.borrow_mut();
-            a.close_call_window(&window);
-            assert!(a.app.state.voice.active());
-        }
+        window.invoke_dock_call();
+        slint::platform::update_timers_and_animations();
+        assert!(adapter.borrow().app.state.voice.active());
+        assert!(adapter.borrow().call_window.is_none());
         assert!(!window.get_call_popped());
         window.invoke_pop_out_call();
         let mut a = adapter.borrow_mut();

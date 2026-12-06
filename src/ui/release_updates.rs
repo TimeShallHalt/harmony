@@ -132,6 +132,24 @@ fn downloads(layout: &Layout) -> bool {
     layout.harmony_release_downloads.unwrap_or(true)
 }
 
+pub(super) fn copy_preferences(to: &mut Layout, from: &Layout) {
+    to.harmony_release_checks = from.harmony_release_checks;
+    to.harmony_release_downloads = from.harmony_release_downloads;
+    to.harmony_check_hours = from.harmony_check_hours;
+    to.harmony_idle_restart = from.harmony_idle_restart;
+    to.harmony_idle_minutes = from.harmony_idle_minutes;
+}
+
+fn store_preferences(adapter: &Adapter) {
+    if adapter.root == adapter.installation_root() {
+        adapter.layout.write(&adapter.root);
+    } else {
+        let mut global = Layout::read(adapter.installation_root());
+        copy_preferences(&mut global, &adapter.layout);
+        global.write(adapter.installation_root());
+    }
+}
+
 fn has_work(a: &Adapter) -> bool {
     let state = &a.app.state;
     state.voice.active()
@@ -360,7 +378,7 @@ fn download(adapter: &Rc<RefCell<Adapter>>) {
     let Some(release) = a.updates.offered.clone().filter(Release::downloadable) else {
         return;
     };
-    let profile = a.root.clone();
+    let profile = a.installation_root().to_owned();
     let task = a.runtime.spawn(async move {
         let cache = std::path::absolute(profile.join("update-cache"))?;
         harmony_updates::download(&release, &cache).await
@@ -448,7 +466,7 @@ pub(super) fn bind(window: &YapfastWindow, adapter: &Rc<RefCell<Adapter>>) {
         }
         a.layout.harmony_idle_restart = enabled;
         a.layout.harmony_idle_minutes = minutes;
-        a.layout.write(&a.root);
+        store_preferences(&a);
         refresh(&a);
         drop(a);
         set_idle_timer(&adapter);
@@ -496,7 +514,7 @@ pub(super) fn bind(window: &YapfastWindow, adapter: &Rc<RefCell<Adapter>>) {
         if a.updates.staged.is_some() && was_auto != download_auto {
             a.updates.armed = download_auto;
         }
-        a.layout.write(&a.root);
+        store_preferences(&a);
         refresh(&a);
         drop(a);
         set_timer(&adapter);

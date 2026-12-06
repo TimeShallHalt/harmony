@@ -3,7 +3,10 @@
 //! this module runs whichever one is joined, and lists the devices both use.
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -112,6 +115,24 @@ impl Resolution {
     }
 }
 
+/// Whether screen shares may use Nitro's qualities without a Nitro
+/// subscription. On unless turned off in Settings.
+static UNRESTRICTED_STREAMING: AtomicBool = AtomicBool::new(true);
+
+/// Gives every account Nitro's screen-share ceilings, as YABDP4Nitro's High
+/// Quality Screensharing does in Discord's Electron client: it answers the
+/// client's premium-type check with Nitro, and the quality options follow.
+/// Discord's stream server takes what the sender announces, so no tier is
+/// asked of it.
+pub fn set_unrestricted_streaming(on: bool) {
+    UNRESTRICTED_STREAMING.store(on, Ordering::Relaxed);
+}
+
+/// Whether screen shares use Nitro's qualities without Nitro.
+pub fn unrestricted_streaming() -> bool {
+    UNRESTRICTED_STREAMING.load(Ordering::Relaxed)
+}
+
 /// Screen-share ceilings for the connected Discord account and voice channel.
 /// Basic permits 60 fps at 720p or 30 fps at 1080p. Boosts and Nitro may
 /// increase both. A saved choice is only a preference.
@@ -133,6 +154,16 @@ impl Default for StreamLimits {
 }
 
 impl StreamLimits {
+    /// What a full Nitro account gets: the screen's own resolution up to 4K,
+    /// at 60 fps. [`unrestricted_streaming`] gives every account these.
+    pub fn nitro() -> Self {
+        Self {
+            resolution: Resolution::Source,
+            fps_720: 60,
+            fps_hd: 60,
+        }
+    }
+
     pub fn discord(premium: u8, boost: u8) -> Self {
         let resolution = match (premium, boost) {
             (2, _) => Resolution::Source,
@@ -174,7 +205,7 @@ impl StreamLimits {
         } else {
             self.fps_hd
         };
-        let fps = choice.fps.clamp(15, max.max(15));
+        let fps = choice.fps.clamp(1, max.max(1));
         let bitrate_limit = if hd { 9000 } else { 3500 };
         let bitrate_kbps = if choice.bitrate_kbps == 0 {
             0
@@ -194,7 +225,7 @@ impl StreamLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct StreamQuality {
     pub resolution: Resolution,
-    /// Frames per second, between 15 and the negotiated limit.
+    /// Frames per second, between 1 and the negotiated limit.
     pub fps: u32,
     /// Video bitrate ceiling in kbit/s. Zero keeps adaptive auto.
     #[serde(default)]
@@ -873,6 +904,73 @@ mod tests {
         assert_eq!(StreamLimits::default().constrain(high).resolution.bounds(), (1280, 720));
     }
     use super::*;
+
+    #[test]
+    fn stream_limits_allow_one_frame_per_second() {
+        let limits = StreamLimits::default();
+        for fps in [0, 1] {
+            let choice = StreamQuality {
+                fps,
+                ..Default::default()
+            };
+            assert_eq!(limits.constrain(choice).fps, 1);
+        }
+    }
+
+    #[test]
+    fn nitro_limits_give_every_account_source_resolution_and_60_fps() {
+        let choice = StreamQuality {
+            resolution: Resolution::P720,
+            fps: 30,
+            bitrate_kbps: 0,
+            high_quality: false,
+            show_cursor: true,
+        };
+        // A free account is held to 720p at 30, as before.
+        let free = StreamLimits::default().constrain(StreamQuality {
+            resolution: Resolution::Source,
+            fps: 60,
+            ..choice
+        });
+        assert_eq!((free.resolution, free.fps), (Resolution::P720, 30));
+        // Nitro's ceilings are what the bypass gives: source up to 4K, 60 fps,
+        // and the 1080p cap of 9 Mbit/s.
+        let nitro = StreamLimits::nitro();
+        let high = StreamQuality {
+            resolution: Resolution::Source,
+            fps: 120,
+            bitrate_kbps: 20_000,
+            ..choice
+        };
+        let allowed = nitro.constrain(high);
+        assert_eq!(allowed.resolution, Resolution::Source);
+        assert_eq!(allowed.resolution.bounds(), (3840, 2160));
+        assert_eq!((allowed.fps, allowed.bitrate_kbps), (60, 9000));
+        // 720p keeps its own 3.5 Mbit/s cap, as Discord's client does.
+        assert_eq!(
+            nitro.constrain(StreamQuality { bitrate_kbps: 9000, ..choice }).bitrate_kbps,
+            3500
+        );
+        // A custom size is clamped to 4K rather than refused.
+        let custom = nitro.constrain(StreamQuality {
+            resolution: Resolution::Custom {
+                width: 5120,
+                height: 2880,
+            },
+            ..choice
+        });
+        assert_eq!(custom.resolution, Resolution::Custom { width: 3840, height: 2160 });
+    }
+
+    #[test]
+    fn unrestricted_streaming_is_on_until_turned_off() {
+        let before = unrestricted_streaming();
+        set_unrestricted_streaming(false);
+        assert!(!unrestricted_streaming());
+        set_unrestricted_streaming(true);
+        assert!(unrestricted_streaming());
+        set_unrestricted_streaming(before);
+    }
 
     #[test]
     fn devices_without_a_guid_are_known_by_name_and_choices_stay_on_disk() {

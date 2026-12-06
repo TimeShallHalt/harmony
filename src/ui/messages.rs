@@ -832,6 +832,10 @@ pub(super) fn message_row_within(
         stickers: image_cells(stickers),
         files: ModelRc::new(VecModel::from(files(Placement::Message))),
         embeds: ModelRc::new(VecModel::from(embeds)),
+        #[cfg(feature = "discord")]
+        gifts: gift_cards(message, revealed),
+        #[cfg(not(feature = "discord"))]
+        gifts: ModelRc::default(),
         cards: ModelRc::new(VecModel::from(cards)),
         blocks: blocks.map_or_else(ModelRc::default, |blocks| {
             ModelRc::new(VecModel::from(blocks))
@@ -916,6 +920,59 @@ pub(super) fn message_row_within(
         };
     }
     row
+}
+
+/// The gift links a reader can see in this message, ready to open for review.
+#[cfg(feature = "discord")]
+fn gift_cards(message: &ChatMessage, revealed: &HashSet<String>) -> ModelRc<SharedString> {
+    if !message.formatted
+        || message.notice.is_some()
+        || message.deleted
+        || message.delivery != Delivery::Sent
+        || collapsed(message, revealed)
+    {
+        return ModelRc::default();
+    }
+    let visible = if message.spoilers && message.body.contains("||") {
+        std::borrow::Cow::Owned(spoiler::mark(&message.body, &message.item, 0, |index| {
+            revealed.contains(&format!("{}/{index}", message.item))
+        }))
+    } else {
+        std::borrow::Cow::Borrowed(message.body.as_str())
+    };
+    let urls = links::gift_links(&visible);
+    if urls.is_empty() {
+        return ModelRc::default();
+    }
+    ModelRc::new(VecModel::from(
+        urls.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+    ))
+}
+
+#[cfg(all(test, feature = "discord"))]
+#[test]
+fn gifts_appear_alongside_message_text_when_visible() {
+    const GIFT: &str = "https://discord.gift/AbCdEfGhIjKlMnOp";
+    let mut message = ChatMessage {
+        item: "d:42".into(),
+        formatted: true,
+        spoilers: true,
+        body: format!("Enjoy this! {GIFT}"),
+        ..Default::default()
+    };
+    let mut revealed = HashSet::new();
+    let row = message_row(&message, &revealed);
+    assert_eq!(row.body.as_str(), message.body);
+    assert_eq!(row.gifts.row_count(), 1);
+    assert_eq!(row.gifts.row_data(0).unwrap().as_str(), GIFT);
+
+    message.body = format!("`{GIFT}`\n\n||{GIFT}||");
+    assert_eq!(message_row(&message, &revealed).gifts.row_count(), 0);
+    revealed.insert("d:42/0".into());
+    assert_eq!(message_row(&message, &revealed).gifts.row_count(), 1);
+
+    message.blocked = true;
+    assert_eq!(message_row(&message, &revealed).gifts.row_count(), 0);
 }
 
 /// How many bars a voice message's waveform shows, as Discord's client

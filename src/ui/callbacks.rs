@@ -550,6 +550,13 @@ fn show_emoji(adapter: &Rc<RefCell<Adapter>>, window: &YapfastWindow, query: &st
 }
 
 pub(super) fn bind_callbacks(window: &YapfastWindow, adapter: &Rc<RefCell<Adapter>>) {
+    if let Some(accounts) = &adapter.borrow().accounts {
+        window.set_accounts_available(true);
+        accounts.show(window);
+    }
+    accounts::bind(window, adapter);
+    #[cfg(feature = "discord")]
+    expression_gifs::bind(window, adapter);
     window.global::<TextCounts>().on_count(|text| {
         i32::try_from(text.as_str().chars().count()).unwrap_or(i32::MAX)
     });
@@ -2447,6 +2454,8 @@ pub(super) fn bind_callbacks(window: &YapfastWindow, adapter: &Rc<RefCell<Adapte
         yapfast_core::noise::set_strength(layout.noise_strength);
         layout.reduce_room_echo = window.get_dereverb();
         yapfast_core::noise::set_dereverb(layout.reduce_room_echo);
+        layout.unrestricted_streaming = Some(window.get_unrestricted_streaming());
+        yapfast_core::voice::set_unrestricted_streaming(window.get_unrestricted_streaming());
         layout.windows_microphone_effects = window.get_windows_effects();
         yapfast_core::set_windows_effects(layout.windows_microphone_effects);
         layout.input_sensitivity = Some(window.get_sensitivity());
@@ -2485,8 +2494,8 @@ pub(super) fn bind_callbacks(window: &YapfastWindow, adapter: &Rc<RefCell<Adapte
             }
         }
         let discord_links = window.get_discord_links();
-        if PROTOCOL.get() && discord_links != crate::protocol::discord_enabled(&adapter.root) {
-            match crate::protocol::set_discord_enabled(&adapter.root, discord_links) {
+        if PROTOCOL.get() && discord_links != crate::protocol::discord_enabled(adapter.installation_root()) {
+            match crate::protocol::set_discord_enabled(adapter.installation_root(), discord_links) {
                 Ok(()) => tracing::info!(discord_links, "Discord link handling changed"),
                 Err(error) => {
                     tracing::warn!(%error, "could not change Discord link handling");
@@ -2901,6 +2910,24 @@ pub(super) fn bind_callbacks(window: &YapfastWindow, adapter: &Rc<RefCell<Adapte
             state
                 .borrow_mut()
                 .action(&window, Action::Navigate(Navigation::Server(id.into())));
+        }
+    });
+    let state = Rc::downgrade(adapter);
+    let weak = window.as_weak();
+    window.on_move_server(move |source, target, placement| {
+        if let (Some(state), Some(window)) = (state.upgrade(), weak.upgrade()) {
+            let mut a = state.borrow_mut();
+            let servers = a.app.state.servers.clone();
+            if a.layout.server_layout.move_server(&servers, &source, &target, placement) {
+                a.save_server_layout(&window);
+            }
+        }
+    });
+    let state = Rc::downgrade(adapter);
+    let weak = window.as_weak();
+    window.on_move_server_key(move |source, command| {
+        if let (Some(state), Some(window)) = (state.upgrade(), weak.upgrade()) {
+            state.borrow_mut().move_server_relative(&window, &source, &command);
         }
     });
     let state = adapter.clone();

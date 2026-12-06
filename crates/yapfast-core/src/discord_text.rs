@@ -12,7 +12,7 @@ use std::{
 use tokio::{
     sync::{
         broadcast::{self, error::RecvError},
-        mpsc::{UnboundedReceiver, UnboundedSender},
+        mpsc::{self, UnboundedReceiver, UnboundedSender},
         watch,
     },
     task::JoinSet,
@@ -60,6 +60,7 @@ mod app_commands;
 mod audit_log;
 mod channels;
 mod commands;
+mod expression_gif;
 mod expressions;
 mod gifs;
 mod interactions;
@@ -80,7 +81,25 @@ mod stickers;
 
 pub use channels::Channels;
 pub use commands::{command, finished, live};
+pub use expression_gif::{ExpressionGifAsset, expression_gif};
 pub use open_channel::{Load, OpenChannel};
+
+/// Starts a request for the account's artwork. The receiver closes if the
+/// backend drops the command before delivering a result.
+pub fn request_expression_gif(
+    account: String,
+    asset: ExpressionGifAsset,
+    limit: u64,
+) -> (Command, mpsc::Receiver<Result<Vec<u8>, String>>) {
+    let (reply, result) = mpsc::channel(1);
+    let command = Command::Discord(DiscordCommand::ExpressionGif {
+        account,
+        asset,
+        limit,
+        reply,
+    });
+    (command, result)
+}
 
 /// Discord's message length limit without Nitro, in characters.
 pub const MAX_CHARS: usize = 2000;
@@ -357,6 +376,38 @@ impl Chat {
                         account,
                         result,
                     });
+                });
+                return;
+            }
+            Command::Discord(DiscordCommand::ExpressionGif {
+                account,
+                asset,
+                limit,
+                reply,
+            }) => {
+                let discord = self.discord.clone();
+                let session = self.profile_publication.clone();
+                tokio::spawn(async move {
+                    let prepare = async {
+                        if !session.is_active_account(&account) {
+                            return Err(
+                                "Connect the active Discord account to prepare this GIF.".into()
+                            );
+                        }
+                        let result = expression_gif(&discord, &asset, limit).await;
+                        if !session.is_active_account(&account) {
+                            return Err(
+                                "The Discord session changed while preparing the GIF.".into()
+                            );
+                        }
+                        result.map_err(|error| format!("Could not prepare the GIF. {error:#}"))
+                    };
+                    let result = tokio::select! {
+                        biased;
+                        _ = reply.closed() => return,
+                        result = prepare => result,
+                    };
+                    let _ = reply.try_send(result);
                 });
                 return;
             }
@@ -726,9 +777,37 @@ pub(crate) const NOT_LINKED: &str = "Discord isn't linked on this device.";
 /// Answers a command for Discord while Discord isn't running, which `why`
 /// explains: it fails, so nothing waits on it.
 pub(crate) fn without(command: Command, why: &str, events: &UnboundedSender<Event>) {
+    if let Command::Discord(DiscordCommand::ExpressionGif { reply, .. }) = command {
+        let _ = reply.try_send(Err(why.into()));
+        return;
+    }
     let (done, _) = tokio::sync::mpsc::unbounded_channel();
     self::command(command, Err(why), &mut Channels::default(), &done, events);
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod expression_request_tests {
+    use super::*;
+
+    #[test]
+    fn an_unavailable_backend_answers_and_a_dropped_request_closes() {
+        let asset = ExpressionGifAsset::Emoji {
+            id: "1".into(),
+            animated: false,
+        };
+        let (command, mut result) = request_expression_gif("2".into(), asset.clone(), 1_000);
+        let (events, _) = mpsc::unbounded_channel();
+        without(command, NOT_LINKED, &events);
+        assert_eq!(result.try_recv(), Ok(Err(NOT_LINKED.into())));
+
+        let (command, mut result) = request_expression_gif("2".into(), asset, 1_000);
+        drop(command);
+        assert_eq!(
+            result.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        );
+    }
+}

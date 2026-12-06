@@ -1,7 +1,7 @@
 import { ScrollView, ListView } from "scrollview.slint";
 import { ExactVolume } from "personal-controls.slint";
 import { Theme, Middle, Label, Tip, Popup } from "theme.slint";
-import { ActionButton, IconButton, Avatar, CallButton, VolumeSlider, MenuItem, TextField } from "controls.slint";
+import { ActionButton, IconButton, Avatar, CallButton, VolumeSlider, MenuItem, TextField, Motion } from "controls.slint";
 import { EmojiCell, EmojiFace } from "messages.slint";
 
 export struct PersonRow {
@@ -1015,6 +1015,9 @@ export component ParticipantGrid inherits Flickable {
 // The call's controls under the stage: mute, deafen, the soundboard, the
 // camera, share the screen, and leave.
 export component CallControls inherits HorizontalLayout {
+    in property <bool> compact;
+    property <length> button-size: root.compact ? 30px : 52px;
+    property <length> icon-size: root.compact ? 16px : 22px;
     in property <bool> muted;
     in property <bool> deafened;
     in property <bool> voice-ready;
@@ -1039,9 +1042,10 @@ export component CallControls inherits HorizontalLayout {
     callback leave-voice;
     in property <bool> can-pop-out;
     callback pop-out;
-    alignment: center; spacing: 12px; padding: 16px; padding-top: 8px;
+    alignment: center; spacing: root.compact ? 3px : 12px;
+    padding: root.compact ? 4px : 16px; padding-top: 8px;
     IconButton {
-        size: 52px; glyph: 22px; radius: 26px;
+        size: root.button-size; glyph: root.icon-size; radius: self.size / 2;
         icon: root.muted ? @image-url("icons/mic-off.svg") : @image-url("icons/mic.svg");
         label: root.muted ? "Unmute" : "Mute"; alert: root.muted; tint: Theme.text;
         enabled: root.voice-ready;
@@ -1049,7 +1053,7 @@ export component CallControls inherits HorizontalLayout {
         clicked => { root.toggle-mute(); }
     }
     IconButton {
-        size: 52px; glyph: 22px; radius: 26px;
+        size: root.button-size; glyph: root.icon-size; radius: self.size / 2;
         icon: root.deafened ? @image-url("icons/headphone-off.svg") : @image-url("icons/headphones.svg");
         label: root.deafened ? "Undeafen" : "Deafen"; alert: root.deafened; tint: Theme.text;
         enabled: root.voice-ready;
@@ -1057,21 +1061,21 @@ export component CallControls inherits HorizontalLayout {
         clicked => { root.toggle-deafen(); }
     }
     if root.can-soundboard: IconButton {
-        size: 52px; glyph: 22px; radius: 26px;
+        size: root.button-size; glyph: root.icon-size; radius: self.size / 2;
         icon: @image-url("icons/soundboard.svg"); label: "Open Soundboard"; tint: Theme.text;
         enabled: root.voice-ready; fill: Theme.raised;
         clicked => { root.open-soundboard(self.absolute-position.x, self.absolute-position.y); }
     }
     if root.can-film: IconButton {
-        size: 52px; glyph: 22px; radius: 26px;
+        size: root.button-size; glyph: root.icon-size; radius: self.size / 2;
         icon: root.camera-on ? @image-url("icons/video.svg") : @image-url("icons/video-off.svg");
         label: root.camera-starting ? "Starting camera..." : root.camera-on ? "Turn off camera" : "Turn on camera"; tint: Theme.text;
-        enabled: root.voice-ready; opacity: root.camera-starting ? (0.6 + 0.4 * sin(animation-tick() / 1ms * 0.36deg)) : 1;
+        enabled: root.voice-ready; opacity: root.camera-starting && !Motion.never ? (0.6 + 0.4 * sin(animation-tick() / 1ms * 0.36deg)) : 1;
         fill: root.camera-on ? Theme.live.with-alpha(0.22) : Theme.raised;
         clicked => { root.toggle-camera(); }
     }
     if root.can-share || root.sharing: IconButton {
-        size: 52px; glyph: 22px; radius: 26px;
+        size: root.button-size; glyph: root.icon-size; radius: self.size / 2;
         icon: root.sharing ? @image-url("icons/screen-share-off.svg") : @image-url("icons/screen-share.svg");
         label: root.sharing ? "Stop sharing" : "Share your screen"; tint: Theme.text;
         enabled: root.voice-ready;
@@ -1085,19 +1089,29 @@ export component CallControls inherits HorizontalLayout {
         }
     }
     if root.can-pop-out: IconButton {
-        size: 52px; glyph: 22px; radius: 26px;
+        size: root.button-size; glyph: root.icon-size; radius: self.size / 2;
         icon: @image-url("icons/external-link.svg"); label: "Pop out call"; tint: Theme.text;
         fill: Theme.raised;
         clicked => { root.pop-out(); }
     }
     Rectangle {
-        width: 76px; height: 52px; border-radius: 26px;
-        background: leave-touch.has-hover ? Theme.danger-hover : Theme.danger;
+        width: root.compact ? 36px : 76px; height: root.button-size; border-radius: self.height / 2;
+        background: leave-touch.has-hover || leave-keys.has-focus ? Theme.danger-hover : Theme.danger;
+        animate background { duration: Motion.never ? 0ms : 100ms; }
         opacity: root.voice-leaving ? 0.5 : 1;
+        border-width: leave-keys.has-focus ? 2px : 0px; border-color: Theme.text;
+        forward-focus: leave-keys;
         accessible-role: button; accessible-label: "Leave voice"; accessible-enabled: !root.voice-leaving;
         accessible-action-default => { if !root.voice-leaving { root.leave-voice(); } }
-        Image { source: @image-url("icons/phone-off.svg"); width: 22px; height: 22px; colorize: Theme.on-danger; }
-        leave-touch := TouchArea { enabled: !root.voice-leaving; mouse-cursor: MouseCursor.pointer; clicked => { root.leave-voice(); } }
+        Image { source: @image-url("icons/phone-off.svg"); width: root.icon-size; height: root.icon-size; colorize: Theme.on-danger; }
+        leave-keys := FocusScope {
+            enabled: !root.voice-leaving;
+            key-pressed(event) => {
+                if event.text == "\n" || event.text == " " { root.leave-voice(); return accept; }
+                return reject;
+            }
+        }
+        leave-touch := TouchArea { enabled: !root.voice-leaving; mouse-cursor: MouseCursor.pointer; clicked => { leave-keys.focus(); root.leave-voice(); } }
     }
 }
 
@@ -1330,7 +1344,7 @@ export component ShareMenu inherits FocusScope {
     private property <int> selected-bitrate: root.pick-bitrate == "" ? 0 : root.parse-whole(root.pick-bitrate);
     private property <bool> valid-size: root.pick-resolution != 3 ? root.pick-resolution <= root.max-resolution
         : root.size.width >= 2 && root.size.height >= 2 && root.size.width <= root.max-frame-width && root.size.height <= root.max-frame-height;
-    private property <bool> valid-fps: root.selected-fps >= 15 && root.selected-fps <= root.max-fps;
+    private property <bool> valid-fps: root.selected-fps >= 1 && root.selected-fps <= root.max-fps;
     private property <bool> valid-bitrate: root.selected-bitrate == 0
         || (root.selected-bitrate >= 500 && root.selected-bitrate <= root.max-bitrate);
     private property <[string]> titles: ["", "Windows", "Cameras", "Resolution", "Frame rate", "Bitrate"];
@@ -1518,7 +1532,7 @@ export component ShareMenu inherits FocusScope {
                     }
                     TextField { label: "Custom frame rate in fps"; placeholder: "Custom FPS"; text <=> root.pick-fps; }
                     Text {
-                        text: "15–" + root.max-fps + " fps for this call";
+                        text: "1–" + root.max-fps + " fps for this call";
                         color: root.valid-fps ? Theme.muted : Theme.danger; font-size: 12px;
                     }
                 }

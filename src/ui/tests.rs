@@ -10,6 +10,51 @@ fn classic_window() -> YapfastWindow {
     window
 }
 
+fn accessible_control(
+    window: &YapfastWindow,
+    label: &str,
+) -> Option<i_slint_core::item_tree::ItemRc> {
+    use i_slint_core::{
+        accessibility::AccessibleStringProperty::Label,
+        item_tree::ItemRc,
+        window::WindowInner,
+    };
+    use std::ops::ControlFlow;
+
+    let inner = WindowInner::from_pub(window.window());
+    let popups = inner.active_popups();
+    std::iter::once(inner.component())
+        .chain(popups.iter().map(|popup| popup.component.clone()))
+        .find_map(|component| {
+            ItemRc::new_root(component).visit_descendants(|item| {
+                if item.is_visible()
+                    && item.accessible_string_property(Label).as_deref() == Some(label)
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        })
+}
+
+fn control_center(item: &i_slint_core::item_tree::ItemRc) -> slint::LogicalPosition {
+    i_slint_core::lengths::logical_position_to_api(item.map_to_native_window(item.geometry().center()))
+}
+
+fn pointer_motion(window: &YapfastWindow, start: slint::LogicalPosition, end: slint::LogicalPosition) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position: start },
+        WindowEvent::PointerPressed { position: start, button },
+        WindowEvent::PointerMoved { position: end },
+        WindowEvent::PointerReleased { position: end, button },
+    ] {
+        window.window().dispatch_event(event);
+    }
+}
+
 fn message_row_plain(message: &ChatMessage) -> MessageRow {
     message_row(message, &HashSet::new())
 }
@@ -1470,6 +1515,9 @@ fn preferences_set_the_clock_text_size_previews_and_unmuting() {
     assert_eq!(saved["noise_strength"], "light");
     assert_eq!(window.get_sensitivity(), -45);
     assert!(window.get_dereverb() && !defaults.reduce_room_echo);
+    // Screen shares use Nitro's qualities without Nitro unless turned off.
+    assert!(window.get_unrestricted_streaming());
+    assert!(yapfast_core::voice::unrestricted_streaming());
     // Microphones skip Windows' effects unless asked, and the switch shows
     // only where there are any.
     assert!(window.get_windows_effects() && !defaults.windows_microphone_effects);
@@ -1844,7 +1892,6 @@ fn call_volumes_play_while_dragged_and_are_remembered() {
 
 #[test]
 fn the_share_menu_fits_a_short_window_and_keeps_its_button() {
-    use slint::platform::{PointerEventButton, WindowEvent};
     i_slint_backend_testing::init_no_event_loop();
     let window = classic_window();
     window.show().unwrap();
@@ -1876,23 +1923,84 @@ fn the_share_menu_fits_a_short_window_and_keeps_its_button() {
     });
     let went = Rc::new(Cell::new(None));
     let seen = went.clone();
-    window.on_go_live(move |source, _, fps, bitrate, _| seen.set(Some((source, fps, bitrate))));
+    window.on_go_live(move |source, _, _, fps, bitrate, _, _| seen.set(Some((source, fps, bitrate))));
     window.invoke_show_share_menu();
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
     // The menu ends 8px above the window's bottom, and Go Live is its last
     // row, in view without scrolling.
-    let position = slint::LogicalPosition::new(176., 530.);
-    let button = PointerEventButton::Left;
-    window
-        .window()
-        .dispatch_event(WindowEvent::PointerMoved { position });
-    window
-        .window()
-        .dispatch_event(WindowEvent::PointerPressed { position, button });
-    window
-        .window()
-        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    let go_live = accessible_control(&window, "Go Live").expect("screen-share action");
+    let position = control_center(&go_live);
+    assert!(position.y >= 0. && position.y + go_live.geometry().size.height as f32 / 2. <= 560.);
+    pointer_motion(&window, position, position);
     assert_eq!(went.get(), Some((0, 30, 0)), "Go Live is in the window");
+    window.hide().unwrap();
+}
+
+#[test]
+fn compact_call_controls_fit_and_the_attached_call_resizes() {
+    i_slint_backend_testing::init_no_event_loop();
+    let window = YapfastWindow::new().unwrap();
+    window.global::<ClientStyle>().set_system24(true);
+    window.set_workspace(true);
+    window.set_trusted(true);
+    window.set_room_selected(true);
+    window.set_room_id("d:call".into());
+    window.set_voice_here(true);
+    window.set_voice_ready(true);
+    window.set_call_shown(true);
+    window.set_members_available(true);
+    window.set_member_list(true);
+    window.set_can_film(true);
+    window.set_can_share(true);
+    window.set_can_soundboard(true);
+    window.show().unwrap();
+    window.window().set_size(slint::LogicalSize::new(800., 560.));
+    let find = |label| accessible_control(&window, label).unwrap_or_else(|| panic!("missing {label}"));
+    let grip = find("Call height");
+    let leave = find("Leave voice");
+    assert!(control_center(&leave).x + leave.geometry().size.width as f32 / 2.
+        <= control_center(&grip).x + grip.geometry().size.width as f32 / 2.);
+    let height = window.get_attached_call_height();
+    let position = control_center(&grip);
+    pointer_motion(&window, position, slint::LogicalPosition::new(position.x, position.y + 28.));
+    assert!(window.get_attached_call_height() > height);
+
+    window.set_call_popped(true);
+    let show = find("Show call window");
+    let dock = find("Bring call back");
+    assert!(show.geometry().size.height as f32 <= 38.);
+    assert!(dock.geometry().size.height as f32 <= 38.);
+    assert!(accessible_control(&window, "Call height").is_none());
+    window.hide().unwrap();
+}
+
+#[test]
+fn dragging_a_server_into_another_groups_without_opening_it() {
+    i_slint_backend_testing::init_no_event_loop();
+    let window = YapfastWindow::new().unwrap();
+    window.set_workspace(true);
+    window.set_matrix_build(false);
+    window.set_servers(ModelRc::new(VecModel::from(vec![
+        ServerRow { id: "one".into(), name: "Aster".into(), discord: true, ..Default::default() },
+        ServerRow { id: "two".into(), name: "Birch".into(), discord: true, ..Default::default() },
+    ])));
+    let moved = Rc::new(RefCell::new(None));
+    let observed = moved.clone();
+    window.on_move_server(move |from, to, zone| *observed.borrow_mut() = Some((from, to, zone)));
+    let navigation = Rc::new(RefCell::new(SharedString::default()));
+    let observed = navigation.clone();
+    window.on_navigate_server(move |id| *observed.borrow_mut() = id);
+    window.show().unwrap();
+    let find = |label| accessible_control(&window, label).unwrap_or_else(|| panic!("missing {label}"));
+    let first = find("Aster");
+    let second = find("Birch");
+    pointer_motion(&window, control_center(&first), control_center(&second));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    assert_eq!(*moved.borrow(), Some(("one".into(), "two".into(), 0)));
+    assert!(navigation.borrow().is_empty());
+    let position = control_center(&second);
+    pointer_motion(&window, position, position);
+    assert_eq!(navigation.borrow().as_str(), "two");
     window.hide().unwrap();
 }
 
@@ -10875,7 +10983,6 @@ fn yapfast_docked_profile_opens_the_existing_full_profile() {
 
 #[test]
 fn yapfast_dm_heading_keeps_friend_and_new_message_actions() {
-    use slint::platform::{PointerEventButton, WindowEvent};
     let window = one_message("Synthetic message");
     window.global::<ClientStyle>().set_enabled(true);
     window.set_own_title_bar(true);
@@ -10895,18 +11002,10 @@ fn yapfast_dm_heading_keeps_friend_and_new_message_actions() {
     let message = Rc::new(Cell::new(false));
     let seen = message.clone();
     window.on_open_new_dm(move || seen.set(true));
-    for x in [328., 356.] {
-        let position = slint::LogicalPosition::new(x, 182.);
-        window.window().dispatch_event(WindowEvent::PointerPressed {
-            position,
-            button: PointerEventButton::Left,
-        });
-        window
-            .window()
-            .dispatch_event(WindowEvent::PointerReleased {
-                position,
-                button: PointerEventButton::Left,
-            });
+    for label in ["Add a friend", "New message"] {
+        let control = accessible_control(&window, label).unwrap_or_else(|| panic!("missing {label}"));
+        let position = control_center(&control);
+        pointer_motion(&window, position, position);
     }
     assert!(
         friend.get(),

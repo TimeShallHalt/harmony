@@ -37,6 +37,10 @@ use crate::drop::Drag;
 use crate::{autostart, custom_emoji, emoji, emoji_text, graphics, zoom};
 
 mod about;
+mod accounts;
+#[cfg(feature = "discord")]
+mod expression_gifs;
+mod server_layout;
 mod release_updates;
 mod active_now;
 mod app_commands;
@@ -151,13 +155,17 @@ const GPU_START_CONFIRMATION: Duration = Duration::from_secs(3);
 
 pub fn run(
     runtime: BackgroundRuntime,
-    root: PathBuf,
+    base: PathBuf,
     preview: bool,
     renderer: Option<graphics::Renderer>,
     gpu_failure: Option<String>,
     background: bool,
     open_link: Option<String>,
 ) -> Result<Exit> {
+    let accounts = (cfg!(all(feature = "discord", not(feature = "matrix"))) && !preview)
+        .then(|| accounts::Accounts::open(base.clone()))
+        .transpose()?;
+    let root = accounts.as_ref().map_or_else(|| base.clone(), accounts::Accounts::directory);
     let (plan, placement, system_title_bar, mut instance) = {
         let mut layout = Layout::read(&root);
         let instance = if preview {
@@ -181,6 +189,13 @@ pub fn run(
         title_bar::choose(layout.system_title_bar);
         (plan, layout.window, layout.system_title_bar, instance)
     };
+    #[cfg(feature = "discord")]
+    {
+        if let Some(id) = accounts.as_ref().map(accounts::Accounts::selected).filter(|id| !id.is_empty()) {
+            yapfast_core::yapfast_discord::token::use_profile(id)?;
+        }
+        yapfast_core::keep_discord_files(&root);
+    }
     decode_into_slint_buffers();
     pictures::make_frames_in_slint_buffers();
     // Request the graphics API explicitly so Slint cannot silently replace a
@@ -239,12 +254,20 @@ pub fn run(
         AUTOSTART.set(autostart::SUPPORTED);
         PROTOCOL.set(cfg!(feature = "discord") && crate::protocol::SUPPORTED);
         if PROTOCOL.get() {
-            crate::protocol::refresh(&root);
+            crate::protocol::refresh(&base);
         }
         autostart::refresh();
     }
     prepare(&window);
     let adapter = Adapter::new(Arc::new(runtime), root, &window)?;
+    {
+        let mut a = adapter.borrow_mut();
+        a.accounts = accounts;
+        if a.root != a.installation_root() {
+            let global = Layout::read(a.installation_root());
+            release_updates::copy_preferences(&mut a.layout, &global);
+        }
+    }
     bind_callbacks(&window, &adapter);
 
     if !preview { release_updates::start(&adapter); }
@@ -319,12 +342,15 @@ pub fn run(
             "Harmony's window did not appear",
         ),
         Ok(()) => {
+            if adapter.accounts.as_ref().is_some_and(|accounts| accounts.restarting) {
+                return Ok(Exit::Restart);
+            }
             let update_restart = adapter.updates.restarting()
                 || (restart && adapter.updates.can_restart());
             if restart && !update_restart {
                 return Ok(Exit::Restart);
             }
-            let root = adapter.root.clone();
+            let root = adapter.installation_root().to_owned();
             match adapter.updates.finish(update_restart.then_some(root.as_path()))? {
                 Some(program) => Ok(Exit::RestartInstalled(program)),
                 None => Ok(Exit::Closed),
@@ -1290,6 +1316,7 @@ struct Layout {
     collapsed: HashMap<String, std::collections::BTreeSet<String>>,
     /// The rail's open folders, by folder ID.
     open_folders: std::collections::BTreeSet<String>,
+    server_layout: server_layout::ServerLayout,
     /// How often this device added each reaction, for the frequent reactions.
     reactions: HashMap<String, u32>,
     /// The stickers this device sent, and how often, for Frequently Used.
@@ -1362,6 +1389,9 @@ struct Layout {
     noise_strength: yapfast_core::noise::Strength,
     /// Discord calls take the room's reverb out of the microphone.
     reduce_room_echo: bool,
+    /// Screen shares use Nitro's qualities without Nitro: source resolution
+    /// up to 4K at 60 fps. On unless turned off.
+    unrestricted_streaming: Option<bool>,
     /// Windows runs its microphone effects on Discord calls' microphone;
     /// off, Yapfast skips them. See [`yapfast_core::set_windows_effects`].
     windows_microphone_effects: bool,
@@ -1508,7 +1538,8 @@ fn motion_reduced(window: &YapfastWindow) -> bool {
 }
 
 fn show_motion(window: &YapfastWindow) {
-    let playing = !motion_reduced(window)
+    let reduced = motion_reduced(window);
+    let playing = !reduced
         && match ANIMATE.get() {
             Animate::Focused => FOCUSED.get(),
             Animate::Always => true,
@@ -1517,7 +1548,7 @@ fn show_motion(window: &YapfastWindow) {
     window.global::<Motion>().set_playing(playing);
     window
         .global::<Motion>()
-        .set_never(ANIMATE.get() == Animate::Never);
+        .set_never(ANIMATE.get() == Animate::Never || reduced);
     // Animated emoji hold still with everything else, at once rather than at
     // the next refresh.
     i_slint_core::yapfast_emoji::set_playing(playing);
@@ -1786,6 +1817,8 @@ impl Layout {
         yapfast_core::noise::set_strength(self.noise_strength);
         window.set_dereverb(self.reduce_room_echo);
         yapfast_core::noise::set_dereverb(self.reduce_room_echo);
+        window.set_unrestricted_streaming(self.unrestricted_streaming.unwrap_or(true));
+        yapfast_core::voice::set_unrestricted_streaming(self.unrestricted_streaming.unwrap_or(true));
         window.set_windows_effects_choice(cfg!(windows));
         window.set_windows_effects(self.windows_microphone_effects);
         yapfast_core::set_windows_effects(self.windows_microphone_effects);
@@ -2148,6 +2181,7 @@ struct Icons {
 }
 
 struct Adapter {
+    accounts: Option<accounts::Accounts>,
     updates: release_updates::Updates,
     call_window: Option<call_window::Popout>,
     // Cancel the UI event receiver before releasing the actor and runtime.
@@ -2378,6 +2412,8 @@ struct Adapter {
     thumbnails: HashMap<PathBuf, Option<pictures::Thumbnail>>,
     /// Where pasted pictures are saved until they're sent; removed as Yapfast closes.
     pasted: Option<tempfile::TempDir>,
+    #[cfg(feature = "discord")]
+    expression_gif_pending: bool,
     /// Files are dragged over the window.
     drag_over: bool,
     /// Ringing for a DM call that rings this account.
@@ -2586,6 +2622,7 @@ impl Adapter {
         let notifier = crate::notify::Notifier::start(open_from_notification, &root);
         Ok(Rc::new_cyclic(|weak| {
             RefCell::new(Self {
+                accounts: None,
                 updates: Default::default(),
                 call_window: None,
                 events: None,
@@ -2700,6 +2737,8 @@ impl Adapter {
                 keybinds: None,
                 thumbnails: HashMap::new(),
                 pasted: None,
+                #[cfg(feature = "discord")]
+                expression_gif_pending: false,
                 drag_over: false,
                 #[cfg(feature = "discord")]
                 ringer: None,
@@ -2790,7 +2829,23 @@ impl Adapter {
     fn show_protocol(&self, window: &YapfastWindow) {
         let offered = PROTOCOL.get();
         window.set_discord_links_available(offered);
-        window.set_discord_links(offered && crate::protocol::discord_enabled(&self.root));
+        window.set_discord_links(offered && crate::protocol::discord_enabled(self.installation_root()));
+    }
+
+    fn installation_root(&self) -> &std::path::Path {
+        self.accounts.as_ref().map_or(self.root.as_path(), accounts::Accounts::base)
+    }
+
+    fn save_server_layout(&mut self, window: &YapfastWindow) {
+        self.layout.write(&self.root);
+        self.sidebar = None;
+        self.show_sidebar(window);
+    }
+
+    fn move_server_relative(&mut self, window: &YapfastWindow, server: &str, command: &str) {
+        if self.layout.server_layout.move_relative(&self.app.state.servers, server, command) {
+            self.save_server_layout(window);
+        }
     }
 
     /// Present the existing models and state in a new window.
@@ -2830,16 +2885,7 @@ impl Adapter {
     /// pictures on the clipboard wait to go with the message, and anything
     /// else is pasted as text.
     fn paste(&mut self, aside: bool) {
-        if self.pasted.is_none() {
-            self.pasted = tempfile::Builder::new()
-                .prefix("yapfast-pasted-")
-                .tempdir()
-                .inspect_err(
-                    |error| tracing::warn!(%error, "could not make a folder for pasted pictures"),
-                )
-                .ok();
-        }
-        let folder = self.pasted.as_ref().map(|dir| dir.path().to_owned());
+        let folder = self.attachment_temp();
         let reading = self
             .runtime
             .spawn_blocking(move || match crate::paste::read() {
@@ -2879,6 +2925,19 @@ impl Adapter {
         if let Err(error) = task {
             tracing::error!(%error, "could not read the clipboard");
         }
+    }
+
+    fn attachment_temp(&mut self) -> Option<PathBuf> {
+        if self.pasted.is_none() {
+            self.pasted = tempfile::Builder::new()
+                .prefix("yapfast-pasted-")
+                .tempdir()
+                .inspect_err(
+                    |error| tracing::warn!(%error, "could not make a folder for temporary attachments"),
+                )
+                .ok();
+        }
+        self.pasted.as_ref().map(|dir| dir.path().to_owned())
     }
 
     /// Files dragged over the window go with the next message, as they do

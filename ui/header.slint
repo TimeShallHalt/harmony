@@ -1,7 +1,7 @@
 import { ClientStyle } from "yapfast/style.slint";
 import { ScrollView, ListView } from "scrollview.slint";
 import { Theme, Middle, Label } from "theme.slint";
-import { ActionButton, IconButton, Avatar, Picture, Skeleton, SpoilerCover } from "controls.slint";
+import { ActionButton, IconButton, Avatar, Picture, Skeleton, SpoilerCover, Motion } from "controls.slint";
 import { StatusDot } from "rail.slint";
 import { ImageCell, PollCard, PollView, TextBlock, TextBlocks } from "messages.slint";
 
@@ -65,14 +65,15 @@ export struct PickRow {
 export component HeaderSearch inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
+    in property <length> width-limit: 300px;
     /// Takes the keyboard as it shows.
     in property <bool> autofocus;
     callback search(string);
     callback clear;
     init => { if root.autofocus { input.focus(); } }
     // Discord's box: 243px with a faint outline, wider while it's used.
-    width: input.has-focus || root.text != "" ? 300px : ClientStyle.enabled ? 240px : 180px;
-    animate width { duration: Theme.quick; }
+    width: min(root.width-limit, input.has-focus || root.text != "" ? 300px : ClientStyle.enabled ? 240px : 180px);
+    animate width { duration: Motion.never ? 0ms : Theme.quick; }
     height: ClientStyle.enabled ? 30px : 28px; border-radius: ClientStyle.enabled ? 8px : 6px;
     background: Theme.sunken;
     border-width: input.has-focus || ClientStyle.enabled ? 1px : 0px;

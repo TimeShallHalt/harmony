@@ -2791,6 +2791,12 @@ impl ProfilePublication {
         self.active
             .store(false, std::sync::atomic::Ordering::Release);
     }
+    pub(crate) fn is_active_account(&self, account: &str) -> bool {
+        let snapshot = self.snapshots.borrow();
+        snapshot.status == yapfast_discord::service::Status::Online
+            && snapshot.user_id.as_deref() == Some(account)
+            && self.active.load(std::sync::atomic::Ordering::Acquire)
+    }
     pub fn accepts(&self, request: &ProfileRequest) -> bool {
         if !self.active.load(std::sync::atomic::Ordering::Acquire) {
             return false;
@@ -2990,6 +2996,14 @@ pub enum DiscordCommand {
     SendSticker {
         room: String,
         id: String,
+    },
+    /// Prepare artwork bytes for an ordinary attachment in the active session.
+    #[cfg(feature = "discord")]
+    ExpressionGif {
+        account: String,
+        asset: crate::discord_text::ExpressionGifAsset,
+        limit: u64,
+        reply: tokio::sync::mpsc::Sender<Result<Vec<u8>, String>>,
     },
     /// The members of a Discord role in the room's server, as far as they're known;
     /// [`Event::RoleMembers`] follows.

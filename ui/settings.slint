@@ -625,6 +625,9 @@ export component VoiceSettings inherits VerticalLayout {
     in-out property <int> noise-strength;
     /// Discord calls take the room's reverb out of the microphone.
     in-out property <bool> dereverb;
+    /// Screen shares use Nitro's qualities without a Nitro subscription:
+    /// the screen's own resolution up to 4K, at 60 fps.
+    in-out property <bool> unrestricted-streaming;
     /// Windows runs its microphone effects in Discord calls; the switch shows
     /// where there are any, on Windows.
     in-out property <bool> windows-effects;
@@ -767,6 +770,16 @@ export component VoiceSettings inherits VerticalLayout {
         Rectangle { horizontal-stretch: 1; }
     }
     Rectangle { height: 1px; background: Theme.line; }
+    VerticalLayout {
+        spacing: 8px;
+        SettingsHeading { text: "SCREEN SHARING"; }
+        SettingsSwitch {
+            text: "Unrestricted screen sharing";
+            description: "Shares at the screen's own resolution, up to 4K, at 60 fps, without Nitro. Discord's client asks for these only with Nitro, and Discord's stream server takes what Harmony sends it.";
+            checked <=> root.unrestricted-streaming;
+            toggled => { root.preferences-changed(); }
+        }
+    }
     SettingsSwitch {
         text: "Turn on your microphone when you join a call";
         description: "Otherwise you join muted, and unmute when you're ready.";

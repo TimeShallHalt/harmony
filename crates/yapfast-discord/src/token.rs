@@ -19,8 +19,26 @@ const EARLIER_ACCOUNT: &str = "discord-probe-token";
 /// The key of the files [`crate::cache`] keeps, in hex.
 const CACHE_KEY: &str = "discord-cache-key";
 
+static PROFILE: OnceLock<String> = OnceLock::new();
+
+/// Selects an isolated credential namespace before restoring an additional account.
+pub fn use_profile(id: &str) -> Result<()> {
+    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("invalid Discord account profile");
+    }
+    PROFILE.set(id.to_owned())
+        .map_err(|_| anyhow!("a Discord account profile is already selected"))
+}
+
 fn entry() -> Result<Entry> {
-    named(ACCOUNT)
+    profile_entry(ACCOUNT)
+}
+
+fn profile_entry(name: &str) -> Result<Entry> {
+    match PROFILE.get() {
+        Some(id) => named(&format!("{name}.{id}")),
+        None => named(name),
+    }
 }
 
 fn named(account: &str) -> Result<Entry> {
@@ -77,6 +95,9 @@ pub fn load() -> Result<String> {
         Err(keyring::Error::NoEntry) => {}
         Err(_) => bail!("could not read the token from the OS credential store"),
     }
+    if PROFILE.get().is_some() {
+        return Err(NotLinked.into());
+    }
     match named(EARLIER_ACCOUNT)?.get_password() {
         Ok(token) => {
             store(&token)?;
@@ -95,7 +116,7 @@ pub(crate) fn cache_key() -> Result<crate::cache::Key> {
     if crate::client::test_server().is_some() {
         return Ok([7; 32]);
     }
-    let entry = named(CACHE_KEY)?;
+    let entry = profile_entry(CACHE_KEY)?;
     match entry.get_password() {
         Ok(hex) => {
             if let Some(key) = crate::cache::read_key(&hex) {
@@ -121,8 +142,13 @@ pub fn forget() -> Result<()> {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         return Ok(());
     }
-    for account in [ACCOUNT, EARLIER_ACCOUNT, CACHE_KEY] {
-        match named(account)?.delete_credential() {
+    let credentials: &[&str] = if PROFILE.get().is_some() {
+        &[ACCOUNT, CACHE_KEY]
+    } else {
+        &[ACCOUNT, EARLIER_ACCOUNT, CACHE_KEY]
+    };
+    for account in credentials {
+        match profile_entry(account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
             Err(_) => bail!("could not remove the token from the OS credential store"),
         }

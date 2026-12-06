@@ -25,15 +25,15 @@ export component CharacterCounter inherits Text {
 export component TerminalPanelOutline inherits Rectangle {
     in property <string> title;
     background: transparent;
-    border-width: 2px;
+    border-width: 1px;
     border-color: Theme.line;
     Rectangle {
-        x: 10px; y: -7px; width: legend.preferred-width + 8px; height: 15px;
+        x: 8px; y: -6px; width: min(parent.width - 16px, legend.preferred-width + 8px); height: 13px;
         background: Theme.rail;
         legend := Text {
             x: 4px; y: 0px; width: parent.width - 8px; height: parent.height;
             text: root.title; color: Theme.muted; font-size: 11px; font-weight: 500;
-            vertical-alignment: center; accessible-role: none;
+            vertical-alignment: center; overflow: elide; accessible-role: none;
         }
     }
 }
@@ -60,9 +60,10 @@ export component ActionButton inherits Rectangle {
         : root.primary ? (pointer.has-hover ? Theme.accent-hover : Theme.accent)
         : root.success ? (pointer.has-hover ? Theme.live.brighter(0.1) : Theme.live)
         : root.danger ? (pointer.has-hover ? Theme.danger-hover : Theme.danger)
+        : pointer.pressed && !root.danger ? Theme.button-default-hover
         : root.ghost ? (pointer.has-hover ? Theme.overlay.with-alpha(0.08) : transparent)
         : (pointer.has-hover ? Theme.button-default-hover : Theme.button-default);
-    animate background { duration: Theme.quick; }
+    animate background { duration: Motion.never ? 0ms : Theme.quick; }
     border-width: focus.has-focus ? 2px : 0px;
     border-color: Theme.accent;
     accessible-role: button;
@@ -152,8 +153,9 @@ export component IconButton inherits Rectangle {
         background: !root.enabled ? root.fill
             : root.emphasis ? (pointer.has-hover ? Theme.accent-hover : Theme.accent)
             : root.danger && pointer.has-hover ? Theme.danger.with-alpha(0.16)
+            : pointer.pressed ? Theme.button-default-hover
             : pointer.has-hover ? root.fill.mix(Theme.overlay, 0.9) : root.fill;
-        animate background { duration: Theme.quick; }
+        animate background { duration: Motion.never ? 0ms : Theme.quick; }
         border-width: focus.has-focus ? 2px : 0px;
         border-color: Theme.accent;
         Image {

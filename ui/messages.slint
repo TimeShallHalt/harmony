@@ -172,6 +172,7 @@ export component EmojiButton inherits Rectangle {
     /// Whether this account may use the emoji here. One it may not shows
     /// greyed, with a lock over its corner, and clicking it offers Nitro.
     in property <bool> usable: true;
+    in property <bool> attach-instead;
     /// The picker offers a star on it, as it does on every emoji there.
     in property <bool> favoritable: false;
     /// The emoji is one of this device's favorites.
@@ -195,20 +196,22 @@ export component EmojiButton inherits Rectangle {
     border-width: focus.has-focus ? 2px : 0px;
     border-color: Theme.accent;
     accessible-role: button;
-    accessible-label: root.usable ? root.verb + " " + root.emoji.name : "Locked, Nitro only: " + root.emoji.name;
-    opacity: root.usable ? 1 : 0.4;
-    accessible-action-default => { root.clicked(); }
+    accessible-label: root.usable ? root.verb + " " + root.emoji.name
+        : root.attach-instead ? "Attach " + root.emoji.name + " as GIF" : "Locked, Nitro only: " + root.emoji.name;
+    opacity: root.usable || root.attach-instead ? 1 : 0.4;
+    accessible-action-default => { if root.usable { root.clicked(); } else { root.locked(); } }
     forward-focus: focus;
     EmojiFace { emoji: root.emoji; font: root.font; side: root.glyph; animation-key: root.animation-key; }
     if !root.usable: Image {
-        source: @image-url("icons/lock.svg"); width: 14px; height: 14px;
+        source: root.attach-instead ? @image-url("icons/gif.svg") : @image-url("icons/lock.svg"); width: 14px; height: 14px;
         x: root.width - self.width - 4px; y: root.height - self.height - 4px;
         colorize: Theme.text;
     }
     focus := FocusScope {
         key-pressed(event) => {
             if event.text == "\n" || event.text == " " {
-                root.clicked(); return accept;
+                if root.usable { root.clicked(); } else { root.locked(); }
+                return accept;
             }
             if event.text == Key.F10 && event.modifiers.shift && root.favoritable {
                 root.menu(root.absolute-position.x, root.absolute-position.y + root.height);
@@ -276,9 +279,11 @@ export component ReactionToggle inherits Rectangle {
     in property <string> emoji-font;
     callback clicked;
     min-width: chip.preferred-width; height: 28px; border-radius: 8px;
-    background: root.mine ? Theme.accent-soft : Theme.raised;
+    background: pointer.pressed ? Theme.button-default-hover
+        : root.mine ? Theme.accent-soft : pointer.has-hover && root.enabled ? Theme.hover : Theme.raised;
     border-width: 1px;
     border-color: root.mine ? Theme.accent.with-alpha(0.7) : pointer.has-hover && root.enabled ? Theme.overlay.with-alpha(0.15) : transparent;
+    animate background, border-color { duration: Motion.never ? 0ms : 105ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.key + ", " + root.count + (root.mine ? ", including you. Remove your reaction" : ". Add this reaction");
     accessible-enabled: root.enabled;
@@ -835,6 +840,7 @@ export struct MessageRow {
     stickers: [ImageCell],
     files: [FileCell],
     embeds: [EmbedCard],
+    gifts: [string],
     /// A Discord app's buttons and menus, or a message made of components.
     cards: [ComponentCard],
     app-id: string,
@@ -1233,6 +1239,8 @@ export component EmojiPicker inherits Rectangle {
     callback favorite(string);
     callback pick(EmojiCell);
     callback show-image-menu(string) -> bool;
+    in property <bool> can-attach-gif;
+    callback attach-gif(string);
     callback insert-image-link(string);
     callback copy-image-link(string);
     property <string> image-menu-key;
@@ -1336,6 +1344,7 @@ export component EmojiPicker inherits Rectangle {
                             x: tile.x; y: tile.y;
                             emoji: tile.cell; font: root.emoji-font; size: 56px; glyph: 36px; tip: false;
                             usable: tile.cell.usable;
+                            attach-instead: !tile.cell.usable && root.can-attach-gif;
                             // Its own `name:id`, which its animation is registered under,
                             // for an animated one alone: a face with a key redraws on
                             // every frame of every animation.
@@ -1348,7 +1357,10 @@ export component EmojiPicker inherits Rectangle {
                                 root.emoji-hover = { glyph: tile.cell.glyph, name: tile.cell.name, key: tile.cell.key, usable: tile.cell.usable };
                             }
                             clicked => { root.pick(tile.cell); }
-                            locked => { root.unlock-nitro(); }
+                            locked => {
+                                if self.attach-instead { root.attach-gif(tile.cell.key); }
+                                else { root.unlock-nitro(); }
+                            }
                             favorited => { root.favorite(tile.cell.key); }
                             menu(x, y) => {
                                 if root.show-image-menu(tile.cell.key) {
@@ -1393,7 +1405,13 @@ export component EmojiPicker inherits Rectangle {
         height: image-menu-content.content-height;
         close-policy: PopupClosePolicy.close-on-click-outside;
         image-menu-content := ContextMenu {
-            rows: root.react-item == "yapfast:composer" || root.react-item == "yapfast:edit"
+            rows: root.can-attach-gif
+                ? [
+                    { id: "gif", text: "Attach as GIF", icon: @image-url("icons/gif.svg") },
+                    { id: "insert", text: "Insert as image link", icon: @image-url("icons/link.svg") },
+                    { id: "copy", text: "Copy image link", icon: @image-url("icons/copy.svg") },
+                ]
+                : root.react-item == "yapfast:composer" || root.react-item == "yapfast:edit"
                 ? [
                     { id: "insert", text: "Insert as image link", icon: @image-url("icons/link.svg") },
                     { id: "copy", text: "Copy image link", icon: @image-url("icons/copy.svg") },
@@ -1401,7 +1419,9 @@ export component EmojiPicker inherits Rectangle {
                 : [{ id: "copy", text: "Copy image link", icon: @image-url("icons/copy.svg") }];
             chose(id) => {
                 image-menu.close();
-                if id == "insert" {
+                if id == "gif" {
+                    root.attach-gif(root.image-menu-key);
+                } else if id == "insert" {
                     root.insert-image-link(root.image-menu-key);
                     root.close-picker();
                 } else {
@@ -2241,6 +2261,28 @@ export component EmbedView inherits HorizontalLayout {
                         }
                     }
                 }
+            }
+        }
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+component GiftMessageCard inherits HorizontalLayout {
+    callback open;
+    padding-top: 4px;
+    Rectangle {
+        preferred-width: 270px; max-width: 270px;
+        height: gift-row.preferred-height;
+        background: Theme.raised; border-width: 1px; border-color: Theme.line; border-radius: 8px;
+        gift-row := HorizontalLayout {
+            padding: 10px; spacing: 12px;
+            Text {
+                text: "Discord gift"; color: Theme.text; font-size: 14px; font-weight: 600;
+                vertical-alignment: center; min-width: 0px; overflow: elide; horizontal-stretch: 1;
+            }
+            ActionButton {
+                text: "Open gift"; label: "Open Discord gift"; small: true; primary: true;
+                clicked => { root.open(); }
             }
         }
     }
@@ -3396,6 +3438,9 @@ export component MessageContent inherits VerticalLayout {
                 text: message.hidden-card; color: Theme.muted; font-size: root.message-font-size * 0.875; font-italic: true; wrap: word-wrap;
             }
             if message.has-poll: PollView { poll: message.poll; item: message.item; emoji-font: root.emoji-font; }
+            for gift in message.gifts: GiftMessageCard {
+                open => { root.open-link(gift); }
+            }
             for embed in message.embeds: EmbedView {
                 embed: embed; item: message.item;
                 open-link(link) => { root.open-link(link); }

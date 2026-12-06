@@ -130,8 +130,16 @@ launch path limit a saved choice to the current Discord account and server. The
 base choice is up to 720p30. A level-one boost enables 720p60, and level two
 enables 1080p60. Basic allows 720p60 or 1080p30, Classic allows 1080p60, and
 full Nitro allows source resolution at 60 fps within the worker's 4K limit.
-If an active stream loses the required tier, Harmony ends that share and offers
-the supported settings on restart. The menu lists every screen, window and camera, and is never taller than
+**Unrestricted screen sharing**, on by default in **Settings → Voice & video**,
+gives every account full Nitro's ceilings instead: source resolution up to 4K
+at 60 fps, with the 3.5 or 9 Mbit/s cap that goes with the size. It is the
+method YABDP4Nitro's High Quality Screensharing uses in Discord's Electron
+client, which answers the client's premium-type check with Nitro; Harmony reads
+the account's tier itself, so it skips that check and asks Discord's stream
+server for what it sends. The server takes the resolution, frame rate and
+bitrate a sender announces. Turn it off and the tiers above apply again, as
+when Discord reports a new boost: if an active stream no longer fits, Harmony
+ends that share and offers the supported settings on restart. The menu lists every screen, window and camera, and is never taller than
 the window: where they don't all fit, as with many windows open or the window
 short or zoomed, the choices scroll as one above Go Live, which stays in view.
 Larger screens, and those of another shape, are scaled down to fit. Yapfast

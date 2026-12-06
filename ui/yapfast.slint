@@ -102,6 +102,7 @@ export { Autoscroll } from "scrollview.slint";
 export { PersonRow, CallLink, ShareScreen, ShareSize, VoiceCard } from "voice.slint";
 export { ServerRow, RoomRow, FolderServer } from "rail.slint";
 export { PictureStore, EmojiAnimations, Motion, AccountLook, NameStyleRow, NameLetter, EffectLayer, NameStyles, ActivityClock, ServerTags } from "controls.slint";
+export struct AccountChoice { id: string, label: string, current: bool }
 export { ServerTagRow } from "server.slint";
 export { ActiveFace, ActiveRowKind, ActiveNowRow, ActiveNowCard } from "active_now.slint";
 export { ProfileTheme } from "people.slint";
@@ -158,6 +159,10 @@ export component YapfastWindow inherits Window {
     in property <bool> trusted;
     in property <bool> online;
     in property <bool> restore-available;
+    in property <bool> accounts-available;
+    in property <[AccountChoice]> accounts;
+    in-out property <string> account-switch-error;
+    callback choose-account(string, bool);
     in property <bool> dms-selected;
     in property <bool> dms-unread;
     in property <string> dms-badge;
@@ -419,7 +424,15 @@ export component YapfastWindow inherits Window {
     in property <styled-text> room-topic;
     in property <styled-text> room-topic-full;
     property <bool> topic-open;
-    changed room-id => { root.topic-open = false; }
+    changed room-id => {
+        root.topic-open = false;
+        root.room-transition = root.room-id != "" && !Motion.never;
+    }
+    property <bool> room-transition;
+    Timer {
+        interval: 16ms; running: root.room-transition;
+        triggered => { root.room-transition = false; }
+    }
     /// The open Discord server channel's notifications, which the header's
     /// bell offers, slashed while the channel is muted.
     in property <bool> can-notify;
@@ -740,6 +753,9 @@ export component YapfastWindow inherits Window {
     in property <bool> reply-ping;
     callback toggle-reply-ping;
     in property <bool> can-attach;
+    in property <bool> expression-gif-busy;
+    in property <bool> expression-gif-available;
+    callback attach-expression-gif(string, bool);
     /// Files are being dragged over the window, to go to the open
     /// conversation, which Discord's words name, as `#general`.
     in property <bool> dragging;
@@ -1018,6 +1034,7 @@ export component YapfastWindow inherits Window {
     /// the whole window.
     in property <bool> call-popped;
     callback pop-out-call;
+    callback dock-call;
     public function exit-call-fullscreen() { root.stage-full = false; }
     out property <bool> grid-shown: root.call-popped || root.stage-full || (root.voice-here && (root.voice-panel || root.call-shown));
     /// The streams of those who film too, in tiles of their own, as indexes of
@@ -1386,6 +1403,9 @@ export component YapfastWindow inherits Window {
     }
     in-out property <int> noise-strength;
     in-out property <bool> dereverb;
+    /// Screen shares use Nitro's qualities without Nitro: source resolution
+    /// up to 4K at 60 fps. On unless turned off.
+    in-out property <bool> unrestricted-streaming: true;
     /// Windows runs its microphone effects in Discord calls; the switch shows
     /// on Windows only.
     in-out property <bool> windows-effects;
@@ -1505,7 +1525,7 @@ export component YapfastWindow inherits Window {
     out property <length> message-font-size: root.text-size == 0 ? 14px : root.text-size == 2 ? 18px : ClientStyle.text-size;
     // The sidebar keeps 180 to 380px. Dragging also leaves the conversation 420px;
     // the window width cannot enter this binding, because it depends on the layout.
-    out property <length> sidebar-shown: max(180px, min(380px, root.sidebar-width));
+    out property <length> sidebar-shown: clamp(root.sidebar-width, 180px, root.sidebar-limit);
     in property <[string]> microphones;
     in property <[string]> speakers;
     in property <[string]> cameras;
@@ -1531,6 +1551,8 @@ export component YapfastWindow inherits Window {
     callback retry-sync;
     callback navigate-dms;
     callback navigate-server(string);
+    callback move-server(string, string, int);
+    callback move-server-key(string, string);
     /// A folder on the rail was clicked: open or close it.
     callback toggle-folder(string);
     callback select-room(string);
@@ -1749,13 +1771,14 @@ export component YapfastWindow inherits Window {
     // edge, which Yapfast stores on release. It keeps 320 to 800px; dragging
     // also leaves the conversation 420px.
     in-out property <length> aside-width: 420px;
-    out property <length> aside-shown: max(320px, min(800px, root.aside-width));
+    out property <length> aside-shown: min(clamp(root.aside-width, 320px, 800px), root.panel-budget);
     callback aside-resized(length);
     // The member list's width, chosen by dragging its edge, which Yapfast
     // stores on release. It keeps 200 to 480px; dragging also leaves the
     // conversation 420px. Unchosen, it's the style's.
     in-out property <length> members-width: 0px;
-    out property <length> members-shown: root.members-width == 0px ? ClientStyle.members-width : max(200px, min(480px, root.members-width));
+    out property <length> members-shown: min(root.members-width == 0px
+        ? ClientStyle.members-width : clamp(root.members-width, 200px, 480px), root.panel-budget);
     callback members-resized(length);
 
     public function focus-composer() { composer.focus-input(); }
@@ -1964,7 +1987,7 @@ export component YapfastWindow inherits Window {
     changed active-item => { root.hide-badge-tips(); }
 
     // The member list is a second sidebar, on the right of the conversation.
-    property <bool> members-docked: root.members-available && root.member-list && !root.search-open && !root.aside-docked;
+    property <bool> members-docked: root.members-available && root.member-list && !root.search-open && !root.aside-docked && !root.profile-docked;
     // A thread opened beside the channel takes the place of the member list
     // and the profile, and search results take its place.
     // The thread beside the channel, or the form that starts one, in place
@@ -1979,18 +2002,47 @@ export component YapfastWindow inherits Window {
     changed composer-covered => {
         if self.composer-covered { VoiceCard.people = []; }
     }
-    property <bool> profile-docked: root.profile-available && root.profile-panel && root.panel-profile-shown && !root.search-open && !root.aside-docked;
+    property <bool> prefer-profile-dock: true;
+    property <bool> profile-docked: root.profile-available && root.profile-panel && root.panel-profile-shown
+        && !root.search-open && !root.aside-docked && (root.prefer-profile-dock || !root.members-available || !root.member-list);
     // Search results take the place of the member list or the profile.
-    property <length> docked-width: root.search-open ? 420px : root.aside-docked ? root.aside-shown : (root.members-docked ? root.members-shown : 0px) + (root.profile-docked ? ClientStyle.profile-width : 0px);
+    property <length> workspace-width: root.width >= 800px ? root.width : 1440px;
+    property <length> sidebar-limit: root.workspace
+        ? clamp(root.workspace-width - 72px - 4 * ClientStyle.panel-gap
+            - (root.search-open || root.aside-docked || root.members-docked || root.profile-docked ? 476px : 420px), 180px, 380px)
+        : 380px;
+    property <length> conversation-width: root.workspace-width - 72px - root.sidebar-shown - 4 * ClientStyle.panel-gap;
+    property <bool> compact-conversation-header: root.conversation-width < 660px && (root.room-selected || root.friends-open);
+    property <length> panel-budget: root.workspace
+        ? max(228px, root.conversation-width - clamp(root.conversation-width - 480px, 248px, 420px))
+        : 800px;
+    property <length> search-width: min(420px, root.panel-budget);
+    property <length> profile-width: min(ClientStyle.profile-width, root.panel-budget);
+    property <length> docked-width: root.search-open ? root.search-width
+        : root.aside-docked ? root.aside-shown
+        : root.members-docked ? root.members-shown : root.profile-docked ? root.profile-width : 0px;
+    property <length> call-panel-height;
+    property <length> call-min-height: 176px;
+    property <length> call-area-height: max(0px, root.height - root.title-height
+        - 2 * ClientStyle.panel-gap - ClientStyle.header-height - (root.compact-conversation-header ? 37px : 0px));
+    property <length> call-max-height: max(root.call-min-height, root.call-area-height - (root.voice-panel ? 20px : 220px));
+    out property <length> attached-call-height: clamp(root.call-panel-height > 0px
+        ? root.call-panel-height : root.call-area-height * (root.voice-panel ? 1.0 : root.call-focus >= 0 ? 0.52 : 0.38),
+        root.call-min-height, root.call-max-height);
+    function resize-call(height: length) {
+        root.call-panel-height = clamp(height, root.call-min-height, root.call-max-height);
+    }
     // The pin and add buttons open their popovers under themselves.
     property <length> popover-x;
     property <length> popover-y;
     function toggle-profile-panel() {
-        root.profile-panel = !root.profile-panel;
+        root.profile-panel = !root.profile-panel || (!root.prefer-profile-dock && root.members-available && root.member-list);
+        if root.profile-panel { root.prefer-profile-dock = true; }
         root.profile-panel-toggled(root.profile-panel);
     }
     function toggle-members() {
-        root.member-list = !root.member-list;
+        root.member-list = !root.member-list || root.profile-docked;
+        if root.member-list { root.prefer-profile-dock = false; }
         root.member-list-toggled(root.member-list);
     }
 
@@ -2385,6 +2437,10 @@ export component YapfastWindow inherits Window {
         y: max(8px, root.menu-y - self.height - 4px);
         close-policy: PopupClosePolicy.close-on-click-outside;
         status-menu-content := VerticalLayout {
+            if root.accounts-available: MenuItem {
+                text: "Switch accounts"; icon: @image-url("icons/users.svg");
+                clicked => { status-menu.close(); root.open-account-switcher(); }
+            }
             read-control := ReadAllControl {
                 open: root.read-all-open; supported: root.read-all-supported; count: root.read-all-count; eligible: root.read-all-eligible; sync: root.read-all-sync;
                 asked => { root.ask-read-all(); }
@@ -2396,7 +2452,8 @@ export component YapfastWindow inherits Window {
                 clicked => { Scheduling.list(); status-menu.close(); }
             }
             if ClientStyle.enabled: AccountPopover {
-                available-height: max(120px, root.menu-y - 12px - read-control.preferred-height);
+                available-height: max(120px, root.menu-y - 12px - read-control.preferred-height
+                    - (root.accounts-available ? 32px : 0px));
                 name: root.account-name; initial: root.account-initial; tint: root.account-tint; picture: root.account-picture;
                 user-id: root.account-user-id; profile: root.account-profile;
                 opened => { root.account-opened(); }
@@ -2419,6 +2476,54 @@ export component YapfastWindow inherits Window {
                 choose(status) => { root.set-status(status); status-menu.close(); }
                 custom-status => { root.open-status(); status-menu.close(); }
                 edit-profile => { root.edit-profile(); status-menu.close(); }
+            }
+        }
+    }
+
+    function open-account-switcher() {
+        root.account-switch-error = "";
+        account-switcher.show();
+    }
+    account-switcher := PopupWindow {
+        width: 320px; height: account-switcher-content.preferred-height;
+        x: root.workspace ? 18px : (root.width - self.width) / 2;
+        y: root.workspace ? max(root.title-height + 6px, root.menu-y - self.height - 4px)
+            : (root.height - self.height) / 2;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            background: Theme.panel; border-radius: 10px; border-width: 1px; border-color: Theme.line;
+            accessible-role: groupbox; accessible-label: "Switch accounts";
+            account-switcher-content := VerticalLayout {
+                spacing: 5px; padding: 10px;
+                HorizontalLayout {
+                    padding-left: 6px; spacing: 6px;
+                    Text { text: "Discord accounts"; color: Theme.text; font-size: 15px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                    IconButton { icon: @image-url("icons/x.svg"); label: "Close account switcher"; size: 28px;
+                        clicked => { account-switcher.close(); }
+                    }
+                }
+                ScrollView {
+                    height: min(220px, account-rows.preferred-height);
+                    content-height: account-rows.preferred-height;
+                    account-rows := VerticalLayout {
+                        spacing: 2px;
+                        for slot in root.accounts: MenuItem {
+                            text: slot.label; subtitle: slot.current ? "Current profile" : "";
+                            icon: @image-url("icons/user.svg"); checked: slot.current;
+                            clicked => {
+                                if slot.current { account-switcher.close(); } else { root.choose-account(slot.id, false); }
+                            }
+                        }
+                    }
+                }
+                MenuItem {
+                    text: "Add Discord account"; icon: @image-url("icons/user-plus.svg");
+                    clicked => { root.choose-account("", true); }
+                }
+                if root.account-switch-error != "": Text {
+                    text: root.account-switch-error; color: Theme.text; font-size: 13px; wrap: word-wrap;
+                    accessible-role: text; accessible-label: self.text;
+                }
             }
         }
     }
@@ -2571,6 +2676,8 @@ export component YapfastWindow inherits Window {
                     query <=> root.sticker-query; first-id: root.sticker-first-id;
                     search(text) => { root.sticker-search(text); }
                     pick(id) => { root.sticker-pick(id); expressions.close(); }
+                    can-attach-gif: root.expression-gif-available && !root.expression-gif-busy;
+                    attach-gif(id) => { root.attach-expression-gif(id, true); expressions.close(); }
                     favorite(id) => { root.sticker-favorite(id); }
                     unlock-nitro => { root.unlock-nitro(); }
                     scrolled-to(top, height) => { root.stickers-scrolled(top, height); }
@@ -2586,6 +2693,8 @@ export component YapfastWindow inherits Window {
                     favorite(key) => { root.emoji-favorite(key); }
                     pick(cell) => { root.pick(cell); }
                     show-image-menu(key) => { return root.emoji-image-link(key) != ""; }
+                    can-attach-gif: root.expression-gif-available && !root.expression-gif-busy;
+                    attach-gif(key) => { root.attach-expression-gif(key, false); expressions.close(); }
                     copy-image-link(key) => { root.copy-text(root.emoji-image-link(key)); }
                     insert-image-link(key) => { root.insert-emoji-image(key, root.react-item == "yapfast:edit"); }
                     unlock-nitro => { root.unlock-nitro(); }
@@ -2769,6 +2878,12 @@ export component YapfastWindow inherits Window {
         link-discord-token(token) => { root.link-discord-token(token); }
         open-discord-captcha => { root.open-discord-captcha(); }
     }
+    if !root.workspace && root.accounts-available: ActionButton {
+        x: 14px; y: root.height - self.height - 14px;
+        text: "Switch accounts"; icon: @image-url("icons/users.svg");
+        small: true; ghost: true;
+        clicked => { root.open-account-switcher(); }
+    }
 
     HorizontalLayout {
         x: ClientStyle.panel-gap; width: root.width - 2 * ClientStyle.panel-gap;
@@ -2790,6 +2905,8 @@ export component YapfastWindow inherits Window {
                         matrix-build: root.matrix-build;
                         navigate-dms => { root.navigate-dms(); }
                         navigate-server(id) => { root.navigate-server(id); }
+                        move-server(source, target, placement) => { root.move-server(source, target, placement); }
+                        move-server-key(id, command) => { root.move-server-key(id, command); }
                         toggle-folder(id) => { root.toggle-folder(id); }
                         open-dm(id) => { root.open-conversation(id); }
                         open-server-menu(id, x, y) => { root.open-context-menu(id, false, x, y); }
@@ -3099,13 +3216,19 @@ export component YapfastWindow inherits Window {
             }
         }
         // Conversation.
-        Rectangle {
+        conversation := Rectangle {
             background: Theme.chat;
+            horizontal-stretch: 1;
+            clip: !ClientStyle.system24;
             VerticalLayout {
                 spacing: 0px;
-                Rectangle {
-                    height: ClientStyle.header-height;
+                conversation-header := Rectangle {
+                    property <bool> compact: root.compact-conversation-header;
+                    height: ClientStyle.header-height + (self.compact ? 37px : 0px);
                     HorizontalLayout {
+                        x: 0px; y: 0px;
+                        width: conversation-header.compact ? parent.width : max(0px, parent.width - conversation-tools.width);
+                        height: ClientStyle.header-height;
                         padding-left: 16px; padding-right: 16px; spacing: 10px;
                         if root.room-direct: Middle {
                             Rectangle {
@@ -3123,6 +3246,7 @@ export component YapfastWindow inherits Window {
                         }
                         if root.room-parent != "" && root.room-selected: parent-name := Text {
                             text: root.room-parent; font-size: 16px; font-weight: 700; vertical-alignment: center;
+                            min-width: 0px; max-width: 150px; overflow: elide;
                             color: parent-touch.has-hover ? Theme.text : Theme.secondary;
                             accessible-role: button; accessible-label: "Back to " + root.room-parent;
                             accessible-action-default => { root.select-room(root.room-parent-id); }
@@ -3141,6 +3265,9 @@ export component YapfastWindow inherits Window {
                             text: root.room-selected ? root.room-name : root.requests-open ? "Requests" : root.friends-open ? "Friends" : root.quests-open ? "Quests" : root.browse-open ? "Browse Channels" : root.sidebar-title;
                             color: root.room-selected || root.requests-open || root.friends-open || root.quests-open || root.browse-open ? Theme.text : Theme.secondary;
                             font-size: 16px; font-weight: 700; overflow: elide; vertical-alignment: center;
+                            min-width: 0px;
+                            opacity: root.room-transition ? 0.75 : 1;
+                            animate opacity { duration: Motion.never || root.room-transition ? 0ms : 110ms; easing: ease-out; }
                             // The name gives way to what follows it, and fills the bar when nothing does.
                             horizontal-stretch: (root.room-has-activity && root.room-direct) || root.friends-open || root.has-topic ? 0 : 1;
                         }
@@ -3171,7 +3298,7 @@ export component YapfastWindow inherits Window {
                             }
                         }
                         // What they're up to, as a bubble beside their name.
-                        if root.room-direct && root.room-has-activity: Middle {
+                        if root.room-direct && root.room-has-activity && !conversation-header.compact: Middle {
                             horizontal-stretch: 1;
                             HorizontalLayout {
                                 alignment: start;
@@ -3190,7 +3317,17 @@ export component YapfastWindow inherits Window {
                                 }
                             }
                         }
-                        if root.friends-open: Middle { Rectangle { width: 1px; height: 24px; background: Theme.line; } }
+                    }
+                    conversation-tools := Rectangle {
+                        x: parent.width - self.width;
+                        y: conversation-header.compact ? ClientStyle.header-height : 0px;
+                        width: conversation-header.compact ? parent.width : min(header-actions.preferred-width, max(0px, parent.width - 135px));
+                        height: conversation-header.compact ? 33px : ClientStyle.header-height;
+                        header-actions := HorizontalLayout {
+                            alignment: end;
+                            padding-left: conversation-header.compact ? 8px : 0px;
+                            padding-right: conversation-header.compact ? 8px : 16px;
+                            spacing: conversation-header.compact ? 3px : 7px;
                         if root.friends-open: Middle {
                             HeaderTab { text: "Online"; selected: !root.friends-all; clicked => { root.friends-all = false; } }
                         }
@@ -3200,11 +3337,10 @@ export component YapfastWindow inherits Window {
                         if root.friends-open: Middle {
                             ActionButton { text: "Add Friend"; small: true; primary: true; clicked => { root.open-add-friend(); } }
                         }
-                        if root.friends-open: Rectangle { horizontal-stretch: 1; }
                         if root.dm-friend == 1 || root.dm-friend == 3: Middle {
                             ActionButton {
                                 icon: @image-url("icons/user-plus.svg");
-                                text: root.dm-friend == 1 ? "Add Friend" : "Accept Friend Request";
+                                text: conversation-header.compact ? "" : root.dm-friend == 1 ? "Add Friend" : "Accept Friend Request";
                                 label: root.dm-friend == 1 ? "Send friend request" : "Accept friend request";
                                 small: true; primary: root.dm-friend == 3;
                                 clicked => { root.befriend(root.dm-person); }
@@ -3308,7 +3444,7 @@ export component YapfastWindow inherits Window {
                         }
                         if root.members-available && root.room-direct: Middle {
                             HeaderToggle {
-                                icon: @image-url("icons/users.svg"); text: root.members; open: root.member-list;
+                                icon: @image-url("icons/users.svg"); text: conversation-header.compact ? "" : root.members; open: root.member-list;
                                 label: root.member-list ? "Hide member list" : "Show member list";
                                 clicked => { root.toggle-members(); }
                             }
@@ -3345,6 +3481,7 @@ export component YapfastWindow inherits Window {
                         }
                         if root.can-search: Middle {
                             HeaderSearch {
+                                width-limit: conversation-header.compact ? 112px : max(135px, root.conversation-width - 525px);
                                 text <=> root.search-text;
                                 placeholder: root.search-placeholder;
                                 search(text) => { root.search(text); }
@@ -3355,6 +3492,7 @@ export component YapfastWindow inherits Window {
                             spacing: 6px;
                             Image { source: @image-url("icons/users.svg"); width: 18px; image-fit: contain; colorize: Theme.muted; }
                             Text { text: root.members; color: Theme.muted; font-size: 14px; font-weight: 500; vertical-alignment: center; }
+                        }
                         }
                     }
                     Rectangle { y: parent.height - 1px; height: 1px; background: ClientStyle.enabled ? Theme.outline-chat : Theme.edge; }
@@ -3381,15 +3519,40 @@ export component YapfastWindow inherits Window {
                         }
                         if root.graphics-notice != "": Banner { text <=> root.graphics-notice; dismissed => { root.graphics-notice = ""; } }
                         if root.notice != "": Banner { text: root.notice; dismissed => { root.dismiss-notice(); } }
+                        if root.expression-gif-busy: HorizontalLayout {
+                            height: 26px; padding-left: 14px; spacing: 7px;
+                            Image { source: @image-url("icons/gif.svg"); width: 16px; image-fit: contain; colorize: Theme.muted; }
+                            Text { text: "Preparing GIF…"; color: Theme.secondary; font-size: 13px; vertical-alignment: center; }
+                        }
                         // Voice channel: a stage of participants, or an invitation to join.
                         // A DM's call shows the same above its messages.
-                        if root.voice-panel || root.call-shown: Rectangle {
-                            // Above a DM's messages, a call takes less than half the room,
-                            // more while watching a stream, and little while offering to join.
-                            vertical-stretch: root.voice-panel ? 1 : !root.voice-here ? 0 : root.call-focus >= 0 ? 1.8 : 0.8;
-                            min-height: root.voice-panel ? 0px : root.voice-here ? 260px : 210px;
-                            max-height: root.voice-panel || root.voice-here ? 100000px : 210px;
+                        if (root.voice-panel || root.call-shown) && root.voice-here && root.call-popped: Rectangle {
+                            height: 38px; vertical-stretch: 0; background: Theme.sidebar;
+                            HorizontalLayout {
+                                padding-left: 12px; padding-right: 6px; spacing: 3px;
+                                Text {
+                                    text: "Call in separate window"; color: Theme.secondary;
+                                    font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+                                }
+                                Middle { IconButton {
+                                    icon: @image-url("icons/external-link.svg"); label: "Show call window";
+                                    size: 28px; glyph: 16px; tip-side: 2;
+                                    clicked => { root.pop-out-call(); }
+                                } }
+                                Middle { IconButton {
+                                    icon: @image-url("icons/restore.svg"); label: "Bring call back";
+                                    size: 28px; glyph: 16px; tip-side: 2;
+                                    clicked => { root.dock-call(); }
+                                } }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.edge; }
+                        }
+                        if (root.voice-panel || root.call-shown) && !(root.voice-here && root.call-popped): Rectangle {
+                            vertical-stretch: root.voice-panel && !root.voice-here ? 1 : 0;
+                            min-height: root.voice-here ? root.attached-call-height : root.voice-panel ? 0px : 210px;
+                            max-height: root.voice-here ? root.attached-call-height : root.voice-panel ? 100000px : 210px;
                             background: Theme.stage;
+                            clip: true;
                             if !root.voice-here && !root.voice-panel: CallInvite {
                                 call-people: root.call-people; call-note: root.call-note; call-incoming: root.call-incoming;
                                 call-room: root.call-room; can-join: root.can-join;
@@ -3401,12 +3564,7 @@ export component YapfastWindow inherits Window {
                                 call-encrypted: root.call-encrypted; voice-active: root.voice-active; can-join: root.can-join;
                                 join-voice => { root.join-voice(); }
                             }
-                            if root.voice-here && root.call-popped: ActionButton {
-                                text: "Show call window";
-                                icon: @image-url("icons/external-link.svg");
-                                clicked => { root.pop-out-call(); }
-                            }
-                            if root.voice-here && !root.call-popped: VerticalLayout {
+                            if root.voice-here: VerticalLayout {
                                 spacing: 0px;
                                 HorizontalLayout {
                                     padding: 16px; padding-bottom: 0px;
@@ -3430,6 +3588,7 @@ export component YapfastWindow inherits Window {
                                     }
                                 }
                                 CallControls {
+                                    compact: root.conversation-width - root.docked-width < 492px;
                                     muted: root.muted; deafened: root.deafened; voice-ready: root.voice-ready; voice-leaving: root.voice-leaving;
                                     can-share: root.can-share; sharing: root.sharing;
                                     can-film: root.can-film; camera-on: root.camera-on; camera-starting: root.camera-starting;
@@ -3445,6 +3604,48 @@ export component YapfastWindow inherits Window {
                                 }
                             }
                         }
+                        if (root.voice-panel || root.call-shown) && root.voice-here && !root.call-popped: Rectangle {
+                            height: 14px; vertical-stretch: 0;
+                            accessible-role: slider; accessible-label: "Call height";
+                            accessible-value: round(root.attached-call-height / 1px) + " pixels";
+                            accessible-action-increment => { root.resize-call(root.attached-call-height + 24px); }
+                            accessible-action-decrement => { root.resize-call(root.attached-call-height - 24px); }
+                            forward-focus: call-resize-keys;
+                            background: call-resize.has-hover || call-resize.pressed || call-resize-keys.has-focus ? Theme.hover : Theme.chat;
+                            animate background { duration: Motion.never ? 0ms : 100ms; }
+                            Rectangle {
+                                width: 32px; height: 2px; border-radius: 1px;
+                                background: call-resize.pressed || call-resize-keys.has-focus ? Theme.accent : Theme.muted;
+                            }
+                            call-resize-keys := FocusScope {
+                                key-pressed(event) => {
+                                    if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                                        root.resize-call(root.attached-call-height + (event.text == Key.UpArrow ? -24px : 24px));
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                            call-resize := TouchArea {
+                                mouse-cursor: MouseCursor.n-resize;
+                                property <length> start;
+                                property <length> start-y;
+                                pointer-event(event) => {
+                                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                                        self.start = root.attached-call-height;
+                                        self.start-y = self.absolute-position.y + self.mouse-y;
+                                        call-resize-keys.focus();
+                                    }
+                                }
+                                moved => {
+                                    if self.pressed {
+                                        root.resize-call(self.start + self.absolute-position.y + self.mouse-y - self.start-y);
+                                    }
+                                }
+                                double-clicked => { root.call-panel-height = 0px; }
+                            }
+                        }
+                        if root.voice-panel && root.voice-here: Rectangle { vertical-stretch: 1; }
                         // A forum post's bar, as Discord shows it: react to the post, and
                         // follow it or copy its link.
                         if ClientStyle.enabled && root.forum-post && !root.voice-panel && !root.room-forum: Rectangle {
@@ -4215,7 +4416,7 @@ export component YapfastWindow inherits Window {
                         }
                     }
                     if root.search-open: SearchPanel {
-                        width: 420px;
+                        width: root.search-width;
                         results: root.search-results; heading: root.search-heading; note: root.search-note;
                         more: root.search-more; loading: root.search-loading;
                         jump(room, item) => { root.jump-in-room(room, item); }
@@ -4341,7 +4542,7 @@ export component YapfastWindow inherits Window {
                         open-member-menu(id, x, y) => { root.open-context-menu(id, true, x, y); }
                     }
                     if root.profile-docked: Rectangle {
-                        width: ClientStyle.profile-width;
+                        width: root.profile-width;
                         ProfileCard {
                             x: ClientStyle.profile-inset; y: ClientStyle.profile-inset;
                             docked: true; width: parent.width - 2 * ClientStyle.profile-inset; height: parent.height - 2 * ClientStyle.profile-inset;
@@ -4378,68 +4579,78 @@ export component YapfastWindow inherits Window {
     // The edge between sidebar and conversation resizes the sidebar. A double-click
     // restores the default width.
     if root.workspace: TouchArea {
+        property <bool> resized;
         x: 72px + root.sidebar-shown + 2 * ClientStyle.panel-gap - 4px;
         y: root.title-height + ClientStyle.panel-gap; width: 8px; height: root.height - self.y - ClientStyle.panel-gap;
         mouse-cursor: ew-resize;
         moved => {
-            if self.pressed {
-                root.sidebar-width = max(180px, min(380px, root.width - 72px - 420px - root.docked-width - 4 * ClientStyle.panel-gap, root.sidebar-shown + self.mouse-x - self.pressed-x));
+            if self.pressed && abs(self.mouse-x - self.pressed-x) > 2px {
+                let limit = clamp(root.conversation-width + root.sidebar-shown - 420px - root.docked-width, 180px, root.sidebar-limit);
+                let width = clamp(root.sidebar-shown + self.mouse-x - self.pressed-x, 180px, limit);
+                if width != root.sidebar-shown { root.sidebar-width = width; self.resized = true; }
             }
         }
         pointer-event(event) => {
-            if event.kind == PointerEventKind.up { root.sidebar-resized(root.sidebar-shown); }
+            if event.kind == PointerEventKind.down { self.resized = false; }
+            if event.kind == PointerEventKind.up && self.resized { root.sidebar-resized(root.sidebar-width); }
         }
         double-clicked => { root.sidebar-width = ClientStyle.sidebar-width; root.sidebar-resized(root.sidebar-width); }
         Rectangle {
             x: 3px; width: 2px;
             background: parent.pressed ? Theme.faint : Theme.line;
             opacity: parent.has-hover || parent.pressed ? 1 : 0;
-            animate opacity { duration: 120ms; }
+            animate opacity { duration: Motion.never ? 0ms : 120ms; }
         }
     }
     // So does the edge of the thread beside the conversation, below the header.
-    if root.workspace && root.aside-docked: TouchArea {
+    if root.workspace && root.aside-docked && root.panel-budget > 320px: TouchArea {
+        property <bool> resized;
         x: root.width - root.aside-shown - ClientStyle.panel-gap - 4px;
-        y: root.title-height + ClientStyle.header-height + ClientStyle.panel-gap; width: 8px; height: root.height - self.y - ClientStyle.panel-gap;
+        y: root.title-height + ClientStyle.header-height + ClientStyle.panel-gap + (root.compact-conversation-header ? 37px : 0px);
+        width: 8px; height: root.height - self.y - ClientStyle.panel-gap;
         mouse-cursor: ew-resize;
         moved => {
-            if self.pressed {
-                root.aside-width = max(320px, min(800px, root.width - 72px - root.sidebar-shown - 420px - 4 * ClientStyle.panel-gap, root.aside-shown - (self.mouse-x - self.pressed-x)));
+            if self.pressed && abs(self.mouse-x - self.pressed-x) > 2px {
+                let width = clamp(root.aside-shown - self.mouse-x + self.pressed-x, 320px, min(800px, root.panel-budget));
+                if width != root.aside-shown { root.aside-width = width; self.resized = true; }
             }
         }
         pointer-event(event) => {
-            if event.kind == PointerEventKind.up { root.aside-resized(root.aside-shown); }
+            if event.kind == PointerEventKind.down { self.resized = false; }
+            if event.kind == PointerEventKind.up && self.resized { root.aside-resized(root.aside-width); }
         }
         double-clicked => { root.aside-width = 420px; root.aside-resized(420px); }
         Rectangle {
             x: 3px; width: 2px;
             background: parent.pressed ? Theme.faint : Theme.line;
             opacity: parent.has-hover || parent.pressed ? 1 : 0;
-            animate opacity { duration: 120ms; }
+            animate opacity { duration: Motion.never ? 0ms : 120ms; }
         }
     }
-    // And the member list's, left of a profile docked beside it. A double
-    // click restores the style's width.
+    // A double click on the member list's edge restores the style's width.
     if root.workspace && root.members-docked: TouchArea {
-        property <length> right: root.profile-docked ? ClientStyle.profile-width : 0px;
-        x: root.width - self.right - root.members-shown - ClientStyle.panel-gap - 4px;
-        y: root.title-height + ClientStyle.header-height + ClientStyle.panel-gap; width: 8px; height: root.height - self.y - ClientStyle.panel-gap;
+        property <bool> resized;
+        x: root.width - root.members-shown - ClientStyle.panel-gap - 4px;
+        y: root.title-height + ClientStyle.header-height + ClientStyle.panel-gap + (root.compact-conversation-header ? 37px : 0px);
+        width: 8px; height: root.height - self.y - ClientStyle.panel-gap;
         mouse-cursor: ew-resize;
         moved => {
-            if self.pressed {
-                root.members-width = max(200px, min(480px, root.width - 72px - root.sidebar-shown - self.right - 420px - 4 * ClientStyle.panel-gap, root.members-shown - (self.mouse-x - self.pressed-x)));
+            if self.pressed && abs(self.mouse-x - self.pressed-x) > 2px {
+                let width = clamp(root.members-shown - self.mouse-x + self.pressed-x, 200px, min(480px, root.panel-budget));
+                if width != root.members-shown { root.members-width = width; self.resized = true; }
             }
         }
         pointer-event(event) => {
             // A double click's release comes after it, and keeps it unchosen.
-            if event.kind == PointerEventKind.up { root.members-resized(root.members-width == 0px ? 0px : root.members-shown); }
+            if event.kind == PointerEventKind.down { self.resized = false; }
+            if event.kind == PointerEventKind.up && self.resized { root.members-resized(root.members-width); }
         }
         double-clicked => { root.members-width = 0px; root.members-resized(0px); }
         Rectangle {
             x: 3px; width: 2px;
             background: parent.pressed ? Theme.faint : Theme.line;
             opacity: parent.has-hover || parent.pressed ? 1 : 0;
-            animate opacity { duration: 120ms; }
+            animate opacity { duration: Motion.never ? 0ms : 120ms; }
         }
     }
 
@@ -4640,6 +4851,7 @@ export component YapfastWindow inherits Window {
             camera-testing <=> root.camera-testing; camera-preview: root.camera-preview; camera-note: root.camera-note;
             unmute-on-join <=> root.unmute-on-join; level-voice <=> root.level-voice;
             noise-suppression <=> root.noise-suppression; noise-strength <=> root.noise-strength; dereverb <=> root.dereverb; discord: root.discord-linked;
+            unrestricted-streaming <=> root.unrestricted-streaming;
             windows-effects <=> root.windows-effects; windows-effects-choice: root.windows-effects-choice;
             sensitivity <=> root.sensitivity; gate-level: root.gate-level; gate-sending: root.gate-sending; gate-meter-note: root.gate-meter-note;
             input-mode <=> root.input-mode; talk-key: root.talk-key; talk-recording <=> root.talk-recording; recorded-keys: root.recorded-keys;

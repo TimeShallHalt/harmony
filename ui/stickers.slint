@@ -1,7 +1,7 @@
 import { ScrollView } from "scrollview.slint";
 import { PickerRail, RailSection } from "messages.slint";
 import { Theme } from "theme.slint";
-import { Picture, TextField } from "controls.slint";
+import { IconButton, Motion, Picture, TextField } from "controls.slint";
 
 /// A tile of the sticker picker's grid, placed by the adapter: `kind` 0 is a
 /// sticker, 1 a collection's heading with `image` as its icon, 2 a heading
@@ -45,6 +45,8 @@ export component StickerPicker inherits Rectangle {
     in property <bool> bare;
     callback search(string);
     callback pick(string);
+    in property <bool> can-attach-gif;
+    callback attach-gif(string);
     /// A sticker's star was pressed: keep it among the favorites, or let it go.
     callback favorite(string);
     /// A locked sticker was pressed: offer Nitro, which unlocks it.
@@ -128,19 +130,22 @@ export component StickerPicker inherits Rectangle {
                         if tile.kind == 0: Rectangle {
                             width: parent.width; height: parent.height;
                             border-radius: 8px; clip: true;
-                            opacity: tile.usable ? 1 : 0.4;
+                            opacity: tile.usable || root.can-attach-gif ? 1 : 0.4;
                             background: tile-touch.has-hover ? Theme.hover : transparent;
                             accessible-role: button;
-                            accessible-label: tile.usable ? tile.label : "Locked, Nitro only: " + tile.label;
+                            accessible-label: tile.usable ? tile.label
+                                : root.can-attach-gif ? "Attach " + tile.label + " as GIF" : "Locked, Nitro only: " + tile.label;
                             accessible-action-default => {
-                                if tile.usable { root.pick(tile.id); } else { root.unlock-nitro(); }
+                                if tile.usable { root.pick(tile.id); }
+                                else if root.can-attach-gif { root.attach-gif(tile.id); }
+                                else { root.unlock-nitro(); }
                             }
                             Picture {
                                 width: parent.width; height: parent.height;
                                 still: tile.image; frames: tile.frames; delays: tile.delays; image-fit: contain;
                             }
                             if !tile.usable: Image {
-                                source: @image-url("icons/lock.svg");
+                                source: root.can-attach-gif ? @image-url("icons/gif.svg") : @image-url("icons/lock.svg");
                                 width: 14px; height: 14px;
                                 x: parent.width - self.width - 4px; y: parent.height - self.height - 4px;
                                 colorize: Theme.text;
@@ -149,7 +154,9 @@ export component StickerPicker inherits Rectangle {
                                 mouse-cursor: MouseCursor.pointer;
                                 clicked => {
                                     root.hovered = "";
-                                    if tile.usable { root.pick(tile.id); } else { root.unlock-nitro(); }
+                                    if tile.usable { root.pick(tile.id); }
+                                    else if root.can-attach-gif { root.attach-gif(tile.id); }
+                                    else { root.unlock-nitro(); }
                                 }
                                 changed has-hover => {
                                     if self.has-hover {
@@ -159,6 +166,11 @@ export component StickerPicker inherits Rectangle {
                                     }
                                 }
                             }
+                            if root.can-attach-gif && tile.usable && root.hovered == tile.label: IconButton {
+                                x: 4px; y: 4px; size: 24px; glyph: 16px;
+                                icon: @image-url("icons/gif.svg"); label: "Attach " + tile.label + " as GIF";
+                                clicked => { root.attach-gif(tile.id); }
+                            }
                             // Its star keeps it among the favorites, as a
                             // GIF's does in the GIFs' picker.
                             star := Rectangle {
@@ -166,7 +178,7 @@ export component StickerPicker inherits Rectangle {
                                 width: 24px; height: 24px; border-radius: 5px;
                                 background: Theme.panel;
                                 opacity: tile-touch.has-hover ? 1 : 0;
-                                animate opacity { duration: Theme.quick; }
+                                animate opacity { duration: Motion.never ? 0ms : Theme.quick; }
                                 accessible-role: button;
                                 accessible-label: tile.favorite ? "Remove from Favorites" : "Add to Favorites";
                                 accessible-action-default => { root.favorite(tile.id); }

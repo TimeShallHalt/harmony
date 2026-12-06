@@ -405,6 +405,25 @@ impl Application {
         effects
     }
 
+    /// Whether an expression can be staged as an ordinary Discord attachment.
+    #[cfg(feature = "discord")]
+    pub fn can_attach_discord_expression(&self) -> bool {
+        const ATTACH_FILES: u64 = 1 << 15;
+        let Some(room) = self.state.selected_room() else { return false };
+        if !self.state.discord_online || !self.state.can_attach()
+            || room.network != Network::Discord || room.request || room.upload_limit == 0
+        {
+            return false;
+        }
+        if room.direct {
+            return true;
+        }
+        let Some((server, Some(channel), me)) = self.discord_place(&room.id) else { return false };
+        server.server.channel(channel).is_some_and(|channel| {
+            server.channel_permissions(channel, me, &server.marks.roles) & ATTACH_FILES != 0
+        })
+    }
+
     /// Adds files to the selected room's next message, saying why any can't go.
     pub(super) fn stage(&mut self, paths: Vec<PathBuf>) {
         // Checked here rather than with can_attach, which a full message also

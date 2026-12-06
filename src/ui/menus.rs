@@ -109,6 +109,12 @@ pub(super) fn menu(adapter: &Adapter, id: &str, person: bool) -> Menu {
     if !person && let Some(menu) = super::dm_groups::heading_menu(adapter, id) {
         return menu;
     }
+    if !person && let Some(servers) = rail_folder_servers(adapter, id) {
+        if servers.iter().any(|server| adapter.app.menu_choices(server).contains(&MenuChoice::MarkRead)) {
+            return (vec![MenuRow { id: "mark-rail-folder".into(), text: "Mark as read".into(), plain: true, ..Default::default() }], vec![vec![]]);
+        }
+        return Menu::default();
+    }
     if let Some(place) = id.strip_prefix(BELL) {
         return Notify::of(adapter, place)
             .map_or_else(Menu::default, |notify| notify.bell(adapter));
@@ -414,7 +420,38 @@ pub(super) fn menu(adapter: &Adapter, id: &str, person: bool) -> Menu {
         rows.push(row);
         submenus.push(Vec::new());
     }
+    if !person && !id_is_header && state.servers.iter().any(|server| server.id == id && server.discord) {
+        let commands = [
+            ("up", "Move up"),
+            ("down", "Move down"),
+            ("group-previous", "Group with previous server"),
+            ("unfolder", "Move out of folder"),
+        ];
+        let mut moves = Vec::new();
+        for (command, label) in commands {
+            let mut layout = adapter.layout.server_layout.clone();
+            if layout.move_relative(&state.servers, id, command) {
+                moves.push(MenuRow { id: format!("rail-move:{command}").into(), text: label.into(), plain: true, ..Default::default() });
+            }
+        }
+        if !moves.is_empty() {
+            rows.push(MenuRow { id: "rail-arrange".into(), text: "Arrange server".into(), plain: true, separated: !rows.is_empty(), ..Default::default() });
+            submenus.push(moves);
+        }
+    }
     (rows, submenus)
+}
+
+fn rail_folder_servers(adapter: &Adapter, id: &str) -> Option<Vec<String>> {
+    if !id.starts_with("discord-folder:") && !id.starts_with("harmony-folder:") {
+        return None;
+    }
+    let members = adapter.layout.server_layout.arranged(&adapter.app.state.servers)
+        .into_iter()
+        .filter(|server| server.folder.as_ref().is_some_and(|folder| folder.id == id))
+        .map(|server| server.id.clone())
+        .collect::<Vec<_>>();
+    (!members.is_empty()).then_some(members)
 }
 
 /// What a menu row says for a choice, and its icon.
@@ -903,6 +940,18 @@ pub(super) fn choose(
     id: &str,
 ) {
     if !person && super::dm_groups::choose(adapter, window, &target, id) {
+        return;
+    }
+    if !person && let Some(command) = id.strip_prefix("rail-move:") {
+        adapter.move_server_relative(window, &target, command);
+        return;
+    }
+    if !person && id == "mark-rail-folder" {
+        if let Some(servers) = rail_folder_servers(adapter, &target) {
+            for server in servers {
+                adapter.action(window, Action::MarkRead(server));
+            }
+        }
         return;
     }
     if person && super::local_profile::choose_shared(adapter, window, &target, id) {

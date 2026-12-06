@@ -8,6 +8,50 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 /// opening the address that follows.
 pub const LEAVE: &str = "yapfast:leave/";
 
+/// The gift links visible in a rendered message, in reading order.
+#[cfg(feature = "discord")]
+pub fn gift_links(markdown: &str) -> Vec<String> {
+    use yapfast_discord::link::{Route, parse};
+
+    if !markdown.contains("discord.") && !markdown.contains("discordapp.") {
+        return Vec::new();
+    }
+    let linked = linkify(markdown);
+    let mut gifts = Vec::new();
+    for event in Parser::new_ext(&linked, Options::ENABLE_STRIKETHROUGH) {
+        if let Event::Start(Tag::Link { dest_url, .. }) = event
+            && let Some(Route::Gift { code }) = parse(&dest_url)
+        {
+            let canonical = format!("https://discord.gift/{code}");
+            if !gifts.contains(&canonical) {
+                gifts.push(canonical);
+            }
+        }
+    }
+    gifts
+}
+
+#[cfg(all(test, feature = "discord"))]
+#[test]
+fn reads_visible_unique_gift_links() {
+    let message = concat!(
+        "https://discord.gift/AbCdEfGhIjKlMnOp. ",
+        "<https://discord.com/gifts/AbCd-EfGh-IjKl-MnOp> ",
+        "`https://discord.gift/abcdefghijklmnop` ",
+        "![image](https://discord.gift/qwertyuiopasdfgh) ",
+        "[https://discord.gift/0123456789abcdef](https://example.org) ",
+        "https://discord.gift.example/1234567890abcdef ",
+        "[Present](https://discord.com/gifts/XyZwVuTsRqPoNmLk)",
+    );
+    assert_eq!(
+        gift_links(message),
+        [
+            "https://discord.gift/AbCdEfGhIjKlMnOp",
+            "https://discord.gift/XyZwVuTsRqPoNmLk",
+        ]
+    );
+}
+
 /// A direct Discord CDN emoji image linked in Markdown. Ignore code, images,
 /// and HTML, and use the canonical CDN address when fetching the artwork.
 pub fn emoji_links(markdown: &str) -> Vec<(Range<usize>, String, bool)> {

@@ -3,9 +3,9 @@ import { DmHeading } from "yapfast/dm-heading.slint";
 import { NewTag } from "yapfast/new-tags.slint";
 import { ClientStyle } from "yapfast/style.slint";
 import { TerminalPanelOutline } from "controls.slint";
-import { ListView } from "scrollview.slint";
+import { ListView, ScrollView } from "scrollview.slint";
 import { Theme, Tip, Middle, Label } from "theme.slint";
-import { Avatar, Nameplate, PictureStore, StatusText, StyledName, NameStyleRow, VoiceSpot, ServerTagChip, ActivityClock } from "controls.slint";
+import { Avatar, Nameplate, PictureStore, StatusText, StyledName, NameStyleRow, VoiceSpot, ServerTagChip, ActivityClock, Motion } from "controls.slint";
 import { DiscordBadge } from "discord.slint";
 import { PersonRow, LivePill, VoiceCard } from "voice.slint";
 
@@ -122,7 +122,7 @@ export component RailItem inherits Rectangle {
             PictureStore.request(root.picture-url);
         }
     }
-    init => { root.request-picture(); }
+    init => { root.request-picture(); root.apply-key-focus(); }
     changed picture-url => { root.request-picture(); }
     changed shown-picture => { root.request-picture(); }
     in property <bool> selected;
@@ -139,11 +139,26 @@ export component RailItem inherits Rectangle {
     /// A right click, or the Menu key or Shift+F10 when focused: where to open
     /// a menu in the window.
     callback context-menu(length, length);
+    in property <bool> draggable;
+    in property <bool> restore-key-focus;
+    property <bool> dragging;
+    callback hold-pointer(bool);
+    callback start-drag;
+    callback drag-over(length, length);
+    callback end-drag(length, length);
+    callback cancel-drag;
+    callback move-key(string);
+    callback restored-key-focus;
+    function apply-key-focus() {
+        if root.restore-key-focus { focus.focus(); root.restored-key-focus(); }
+    }
+    changed restore-key-focus => { root.apply-key-focus(); }
     property <length> tile-size: ClientStyle.rail-tile;
     property <length> tile-left: (root.width - root.tile-size) / 2;
     width: 72px; height: root.tile-size;
     accessible-role: button;
     accessible-label: root.label;
+    accessible-description: root.draggable ? "Control Shift Up or Down moves the server. Control Shift Right groups it. Control Shift Left moves it out of a folder." : "";
     accessible-action-default => { root.clicked(); }
     forward-focus: focus;
     property <bool> lit: root.selected || pointer.has-hover;
@@ -202,6 +217,12 @@ export component RailItem inherits Rectangle {
     }
     focus := FocusScope {
         key-pressed(event) => {
+            if root.draggable && event.modifiers.control && event.modifiers.shift {
+                if event.text == Key.UpArrow { root.move-key("up"); return accept; }
+                if event.text == Key.DownArrow { root.move-key("down"); return accept; }
+                if event.text == Key.RightArrow { root.move-key("group-previous"); return accept; }
+                if event.text == Key.LeftArrow { root.move-key("unfolder"); return accept; }
+            }
             if event.text == "\n" || event.text == " " {
                 root.clicked(); return accept;
             }
@@ -212,11 +233,38 @@ export component RailItem inherits Rectangle {
             return reject;
         }
         pointer := TouchArea {
-            mouse-cursor: MouseCursor.pointer;
-            clicked => { root.clicked(); }
+            mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
+            clicked => { if !root.dragging { root.clicked(); } }
+            moved => {
+                if self.pressed && root.draggable && !root.dragging
+                    && (abs(self.mouse-y - self.pressed-y) > 5px || abs(self.mouse-x - self.pressed-x) > 5px) {
+                    root.dragging = true;
+                    root.start-drag();
+                }
+                if root.dragging {
+                    root.drag-over(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
             pointer-event(event) => {
                 if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
                     root.context-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+                if event.button == PointerEventButton.left {
+                    if event.kind == PointerEventKind.down && root.draggable { root.hold-pointer(true); }
+                    if event.kind == PointerEventKind.up {
+                        if root.dragging {
+                            root.dragging = false;
+                            root.end-drag(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                        root.hold-pointer(false);
+                    }
+                }
+                if event.kind == PointerEventKind.cancel {
+                    if root.dragging {
+                        root.dragging = false;
+                        root.cancel-drag();
+                    }
+                    root.hold-pointer(false);
                 }
             }
             changed has-hover => {
@@ -254,6 +302,13 @@ component FolderItem inherits Rectangle {
     /// A right click, or the Menu key or Shift+F10 when focused: where to open
     /// a menu in the window.
     callback context-menu(length, length);
+    in property <bool> restore-key-focus;
+    callback restored-key-focus;
+    function apply-key-focus() {
+        if root.restore-key-focus { focus.focus(); root.restored-key-focus(); }
+    }
+    init => { root.apply-key-focus(); }
+    changed restore-key-focus => { root.apply-key-focus(); }
     property <length> tile-size: ClientStyle.folder-tile;
     property <length> tile-left: (root.width - root.tile-size) / 2;
     width: 72px; height: root.tile-size;
@@ -501,7 +556,7 @@ export component ChannelRow inherits Rectangle {
     height: root.person ? ClientStyle.dm-row-height : ClientStyle.channel-row-height;
     border-radius: 6px;
     background: root.selected ? Theme.active : pointer.has-hover ? Theme.hover : transparent;
-    animate background { duration: 90ms; }
+    animate background { duration: Motion.never ? 0ms : 90ms; }
     border-width: focus.has-focus ? 2px : 0px;
     border-color: Theme.accent;
     accessible-role: button;
@@ -1002,9 +1057,81 @@ export component ServerRail inherits Rectangle {
     /// A server's, folder's or DM's menu was asked for: its id, and where in
     /// the window.
     callback open-server-menu(string, length, length);
+    callback move-server(string, string, int);
+    callback move-server-key(string, string);
     /// Whether the "+" at the foot offers to join a Discord server.
     in property <bool> can-join;
     callback join-server;
+    property <string> held-server;
+    property <int> held-index: -1;
+    property <bool> held-current: root.held-index >= 0 && root.held-index < root.servers.length
+        && root.servers[root.held-index].id == root.held-server;
+    changed held-current => { if !root.held-current && root.held-server != "" { root.cancel(); } }
+    property <string> dragged;
+    property <bool> dropping;
+    property <length> drag-x;
+    property <length> drag-y;
+    property <bool> over-list: root.drag-x >= list.absolute-position.x
+        && root.drag-x < list.absolute-position.x + list.width
+        && root.drag-y >= list.absolute-position.y
+        && root.drag-y < list.absolute-position.y + list.height;
+    function follow(x: length, y: length) {
+        root.drag-x = x;
+        root.drag-y = y;
+    }
+    function release(x: length, y: length) {
+        root.follow(x, y);
+        if root.over-list { root.dropping = true; } else { root.cancel(); }
+    }
+    function drop-on(target: string, placement: int) {
+        let source = root.dragged;
+        root.cancel();
+        if source != "" { root.move-server(source, target, placement); }
+    }
+    function cancel() {
+        root.held-index = -1;
+        root.held-server = "";
+        root.dragged = "";
+        root.dropping = false;
+    }
+    // Dropping in a separator or on the source never selects a target.
+    Timer { interval: 16ms; running: root.dropping; triggered => { root.cancel(); } }
+    Timer {
+        interval: 16ms;
+        running: root.dragged != "" && !root.dropping && root.over-list
+            && (root.drag-y < list.absolute-position.y + 28px || root.drag-y > list.absolute-position.y + list.height - 28px);
+        triggered => {
+            if root.drag-y < list.absolute-position.y + 28px {
+                list.content-y = min(0px, list.content-y + 7px);
+            } else {
+                list.content-y = max(min(0px, list.visible-height - list.content-height), list.content-y - 7px);
+            }
+        }
+    }
+    property <string> focus-id;
+    property <int> focus-folder-index: -1;
+    property <int> focus-phase;
+    function move-by-key(id: string, index: int, command: string) {
+        root.move-server-key(id, command);
+        root.focus-id = id;
+        root.focus-folder-index = command == "group-previous" ? index - 1 : -1;
+        root.focus-phase = 1;
+    }
+    function keep-focus-in-view(top: length, height: length) {
+        let offset = top - list.absolute-position.y;
+        if offset < 0px || offset + height > list.visible-height {
+            let delta = offset < 0px ? offset : offset + height - list.visible-height;
+            list.content-y = clamp(list.content-y - delta, min(0px, list.visible-height - list.content-height), 0px);
+        }
+        root.focus-phase = 0;
+    }
+    // A server moved into a closed folder has no tile to focus.
+    Timer {
+        interval: 16ms; running: root.focus-phase > 0;
+        triggered => {
+            root.focus-phase = root.focus-phase == 1 && root.focus-folder-index >= 0 ? 2 : 0;
+        }
+    }
     width: 72px; background: Theme.rail;
     VerticalLayout {
         padding-top: ClientStyle.enabled ? 0px : 12px; padding-bottom: 12px; spacing: 8px;
@@ -1020,65 +1147,117 @@ export component ServerRail inherits Rectangle {
             height: 1px;
             Rectangle { width: 32px; height: 1px; background: Theme.outline; }
         }
-        // A list view makes only the servers in sight, which
-        // matters on accounts in many servers. Unread DMs scroll with them.
-        ListView {
+        // Only lightweight row slots stay mounted. Pictures and hit areas
+        // follow the viewport, and a pressed hit area stays until release.
+        list := ScrollView {
             vertical-stretch: 1;
-            for server[index] in root.servers: Rectangle {
-                // Home already has a pinned separator. Keep the model's line
-                // only when it separates unread DMs from servers below them.
-                height: server.divider ? (ClientStyle.enabled && index == 0 ? 0px : (ClientStyle.enabled ? 1px : 2px) + 8px) : (server.folder ? ClientStyle.folder-tile : ClientStyle.rail-tile) + (ClientStyle.enabled && ((server.folder && server.open) || (server.nested && server.last)) ? 4px : 0px) + (ClientStyle.enabled && server.folder && server.open ? 0px : 8px);
-                if server.divider && (!ClientStyle.enabled || index > 0): Rectangle {
-                    x: (72px - self.width) / 2; y: 0px; width: 32px; height: ClientStyle.enabled ? 1px : 2px; border-radius: ClientStyle.enabled ? 0px : 1px; background: ClientStyle.enabled ? Theme.outline : Theme.line;
-                }
-                // An open folder's servers sit on a strip of its colour,
-                // from its folder down to its last server.
-                if server.open || server.nested: Rectangle {
-                    x: (72px - ClientStyle.folder-tile) / 2; y: 0px; width: ClientStyle.folder-tile; height: server.last ? ClientStyle.rail-tile + (ClientStyle.enabled ? 4px : 0px) : parent.height;
-                    border-top-left-radius: server.open ? (ClientStyle.enabled ? 12px : 16px) : 0px;
-                    border-top-right-radius: self.border-top-left-radius;
-                    border-bottom-left-radius: server.last ? (ClientStyle.enabled ? 12px : 16px) : 0px;
-                    border-bottom-right-radius: self.border-bottom-left-radius;
-                    background: server.tint.with-alpha(0.16);
-                }
-                if server.folder: FolderItem {
-                    y: 0px;
-                    label: server.name + " folder, " + (server.open ? "open" : "closed") + (server.call && !server.open ? ", in a call" : "")
-                        + (server.badge != "" ? ", " + server.badge + " mentions" : server.unread ? ", unread" : "")
-                        + (server.voice-members > 0 || server.live-streams > 0 ? ", received voice: " + server.voice-members + ", received streams: " + server.live-streams : "");
-                    tip: server.name;
-                    open: server.open; tint: server.tint; servers: server.preview;
-                    selected: server.selected; unread: server.unread; badge: server.badge; call: server.call;
-                    voice-members: server.voice-members; live-streams: server.live-streams;
-                    clicked => { root.toggle-folder(server.id); }
-                    context-menu(x, y) => { root.open-server-menu(server.id, x, y); }
-                }
-                if server.dm: RailItem {
-                    y: 0px;
-                    initial: server.initial; picture-url: server.picture-url;
-                    label: server.name + (server.discord && root.matrix-build ? ", Discord" : "")
-                        + (server.pinned-dm ? ", pinned" : "")
-                        + (server.badge != "" ? ", " + server.badge + " unread" : server.unread ? ", unread" : "");
-                    tip: server.name + (server.discord && root.matrix-build ? " (Discord)" : "")
-                        + (server.pinned-dm ? " · Pinned" : "");
-                    selected: server.selected; unread: server.unread; badge: server.badge; discord: server.discord;
-                    clicked => { root.open-dm(server.id); }
-                    context-menu(x, y) => { root.open-server-menu(server.id, x, y); }
-                }
-                if !server.folder && !server.dm && !server.divider: RailItem {
-                    y: 0px;
-                    initial: server.initial; picture: server.picture; picture-url: server.picture-url;
-                    label: server.name + (server.discord && root.matrix-build ? ", Discord" : "") + (server.unavailable ? ", unavailable" : "")
-                        + (server.call ? ", in a call" : "")
-                        + (server.badge != "" ? ", " + server.badge + " mentions" : server.unread ? ", unread" : "")
-                        + (server.voice-members > 0 || server.live-streams > 0 ? ", received voice: " + server.voice-members + ", received streams: " + server.live-streams : "");
-                    tip: server.unavailable ? server.name + " (unavailable in a Discord outage)" : server.discord && root.matrix-build ? server.name + " (Discord)" : server.name;
-                    selected: server.selected; unread: server.unread; badge: server.badge; discord: server.discord;
-                    call: server.call;
-                    voice-members: server.voice-members; live-streams: server.live-streams;
-                    opacity: server.unavailable ? 0.5 : 1;
-                    clicked => { root.navigate-server(server.id); }
-                    context-menu(x, y) => { root.open-server-menu(server.id, x, y); }
+            horizontal-scrollbar-policy: always-off;
+            accessible-role: AccessibleRole.list;
+            accessible-orientation: Orientation.vertical;
+            content-height: stack.preferred-height;
+            stack := VerticalLayout {
+                width: list.visible-width;
+                height: self.preferred-height;
+                for server[index] in root.servers: slot := Rectangle {
+                    // Home already has a pinned separator. Keep the model's line
+                    // only when it separates unread DMs from servers below them.
+                    height: server.divider ? (ClientStyle.enabled && index == 0 ? 0px : (ClientStyle.enabled ? 1px : 2px) + 8px) : (server.folder ? ClientStyle.folder-tile : ClientStyle.rail-tile) + (ClientStyle.enabled && ((server.folder && server.open) || (server.nested && server.last)) ? 4px : 0px) + (ClientStyle.enabled && server.folder && server.open ? 0px : 8px);
+                    property <length> local-y: root.drag-y - self.absolute-position.y;
+                    property <int> drop-zone: self.local-y < self.height * 0.24 ? -1 : self.local-y > self.height * 0.68 ? 1 : 0;
+                    property <bool> over: server.discord && !server.divider && !server.dm && root.dragged != ""
+                        && root.dragged != server.id && root.over-list && self.local-y >= 0px && self.local-y < self.height;
+                    property <bool> accepts-drop: root.dropping && self.over;
+                    changed accepts-drop => { if self.accepts-drop { root.drop-on(server.id, self.drop-zone); } }
+                    property <bool> key-focus: root.focus-phase > 0 && (root.focus-id == server.id
+                        || (root.focus-phase == 2 && server.folder && index == root.focus-folder-index));
+                    property <length> top: self.absolute-position.y;
+                    property <bool> mounted: (self.top + self.height >= list.absolute-position.y - 56px
+                        && self.top <= list.absolute-position.y + list.visible-height + 56px)
+                        || self.key-focus || (server.id != "" && (server.id == root.held-server || server.id == root.dragged));
+                    if slot.mounted: Rectangle {
+                        x: 0px; y: 0px; width: slot.width; height: slot.height;
+                        if server.divider && (!ClientStyle.enabled || index > 0): Rectangle {
+                            x: (72px - self.width) / 2; y: 0px; width: 32px; height: ClientStyle.enabled ? 1px : 2px; border-radius: ClientStyle.enabled ? 0px : 1px; background: ClientStyle.enabled ? Theme.outline : Theme.line;
+                        }
+                        // An open folder's servers sit on a strip of its colour,
+                        // from its folder down to its last server.
+                        if server.open || server.nested: Rectangle {
+                            x: (72px - ClientStyle.folder-tile) / 2; y: 0px; width: ClientStyle.folder-tile; height: server.last ? ClientStyle.rail-tile + (ClientStyle.enabled ? 4px : 0px) : parent.height;
+                            border-top-left-radius: server.open ? (ClientStyle.enabled ? 12px : 16px) : 0px;
+                            border-top-right-radius: self.border-top-left-radius;
+                            border-bottom-left-radius: server.last ? (ClientStyle.enabled ? 12px : 16px) : 0px;
+                            border-bottom-right-radius: self.border-bottom-left-radius;
+                            background: server.tint.with-alpha(0.16);
+                        }
+                        if server.folder: FolderItem {
+                            y: 0px;
+                            label: server.name + " folder, " + (server.open ? "open" : "closed") + (server.call && !server.open ? ", in a call" : "")
+                                + (server.badge != "" ? ", " + server.badge + " mentions" : server.unread ? ", unread" : "")
+                                + (server.voice-members > 0 || server.live-streams > 0 ? ", received voice: " + server.voice-members + ", received streams: " + server.live-streams : "");
+                            tip: server.name;
+                            open: server.open; tint: server.tint; servers: server.preview;
+                            selected: server.selected; unread: server.unread; badge: server.badge; call: server.call;
+                            voice-members: server.voice-members; live-streams: server.live-streams;
+                            clicked => { root.toggle-folder(server.id); }
+                            context-menu(x, y) => { root.open-server-menu(server.id, x, y); }
+                            restore-key-focus: slot.key-focus;
+                            restored-key-focus => { root.keep-focus-in-view(slot.top, slot.height); }
+                        }
+                        if server.dm: RailItem {
+                            y: 0px;
+                            initial: server.initial; picture-url: server.picture-url;
+                            label: server.name + (server.discord && root.matrix-build ? ", Discord" : "")
+                                + (server.pinned-dm ? ", pinned" : "")
+                                + (server.badge != "" ? ", " + server.badge + " unread" : server.unread ? ", unread" : "");
+                            tip: server.name + (server.discord && root.matrix-build ? " (Discord)" : "")
+                                + (server.pinned-dm ? " · Pinned" : "");
+                            selected: server.selected; unread: server.unread; badge: server.badge; discord: server.discord;
+                            clicked => { root.open-dm(server.id); }
+                            context-menu(x, y) => { root.open-server-menu(server.id, x, y); }
+                        }
+                        if !server.folder && !server.dm && !server.divider: RailItem {
+                            y: 0px;
+                            initial: server.initial; picture: server.picture; picture-url: server.picture-url;
+                            label: server.name + (server.discord && root.matrix-build ? ", Discord" : "") + (server.unavailable ? ", unavailable" : "")
+                                + (server.call ? ", in a call" : "")
+                                + (server.badge != "" ? ", " + server.badge + " mentions" : server.unread ? ", unread" : "")
+                                + (server.voice-members > 0 || server.live-streams > 0 ? ", received voice: " + server.voice-members + ", received streams: " + server.live-streams : "");
+                            tip: server.unavailable ? server.name + " (unavailable in a Discord outage)" : server.discord && root.matrix-build ? server.name + " (Discord)" : server.name;
+                            selected: server.selected; unread: server.unread; badge: server.badge; discord: server.discord;
+                            call: server.call;
+                            voice-members: server.voice-members; live-streams: server.live-streams;
+                            opacity: server.unavailable || root.dragged == server.id ? 0.5 : 1;
+                            animate opacity { duration: Motion.never ? 0ms : 100ms; }
+                            clicked => { root.navigate-server(server.id); }
+                            context-menu(x, y) => { root.open-server-menu(server.id, x, y); }
+                            draggable: server.discord && !server.unavailable;
+                            restore-key-focus: slot.key-focus;
+                            restored-key-focus => { root.keep-focus-in-view(slot.top, slot.height); }
+                            hold-pointer(on) => {
+                                if on {
+                                    root.cancel();
+                                    root.held-index = index;
+                                    root.held-server = server.id;
+                                } else if root.held-server == server.id {
+                                    root.held-index = -1;
+                                    root.held-server = "";
+                                }
+                            }
+                            start-drag => { root.dragged = server.id; Tip.text = ""; }
+                            drag-over(x, y) => { root.follow(x, y); }
+                            end-drag(x, y) => { root.release(x, y); }
+                            move-key(command) => { root.move-by-key(server.id, index, command); }
+                            cancel-drag => { root.cancel(); }
+                        }
+                        if slot.over: Rectangle {
+                            x: 10px; width: parent.width - 20px;
+                            y: slot.drop-zone > 0 ? parent.height - 2px : 0px;
+                            height: slot.drop-zone == 0 ? parent.height - 4px : 2px;
+                            border-width: slot.drop-zone == 0 ? 2px : 0px; border-color: Theme.accent;
+                            border-radius: slot.drop-zone == 0 ? 8px : 1px;
+                            background: slot.drop-zone == 0 ? transparent : Theme.accent;
+                        }
+                    }
                 }
             }
         }

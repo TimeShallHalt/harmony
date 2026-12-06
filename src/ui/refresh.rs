@@ -1126,7 +1126,7 @@ impl Adapter {
             .map(|room| (room.id.as_str(), &**room))
             .collect();
         self.rail_call = call_room(state).map(str::to_owned);
-        let rail = rail(state, &rooms_by_id, &self.layout.open_folders);
+        let rail = rail(state, &rooms_by_id, &self.layout);
         update_model_by_id(&self.models.servers, rail, |row| row.id.clone());
         let mut listed_text = false;
         let mut listed_voice = false;
@@ -1624,6 +1624,15 @@ impl Adapter {
             .account_name
             .as_deref()
             .unwrap_or_else(|| display_part(account));
+        if let (Some(accounts), Some(username)) = (&mut self.accounts, state.account_username.as_deref())
+            && state.discord_user.is_some()
+        {
+            match accounts.remember(username) {
+                Ok(true) => accounts.show(window),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%error, "could not remember the Discord account label"),
+            }
+        }
         window.set_account(account.into());
         window.set_account_name(account_name.into());
         window.set_account_username(state.account_username.as_deref().unwrap_or_default().into());
@@ -4133,6 +4142,11 @@ impl Adapter {
         window.set_new_reactions_enabled(reacts == Reacts::Any);
         window.set_can_send(state.can_send());
         window.set_can_attach(state.can_attach());
+        #[cfg(feature = "discord")]
+        {
+            window.set_expression_gif_available(self.app.can_attach_discord_expression());
+            window.set_expression_gif_busy(self.expression_gif_pending);
+        }
         window.set_can_mark_spoilers(state.can_mark_spoilers());
         let staged = state.staged();
         // The thread beside keeps its files' pictures too.
@@ -4568,7 +4582,7 @@ impl Adapter {
                 .iter()
                 .map(|room| (room.id.as_str(), &**room))
                 .collect();
-            let rail = rail(state, &rooms_by_id, &self.layout.open_folders);
+            let rail = rail(state, &rooms_by_id, &self.layout);
             update_model_by_id(&self.models.servers, rail, |row| row.id.clone());
         }
         let timed = matches!(state.voice.phase, Phase::Connected | Phase::Reconnecting)
@@ -5379,7 +5393,7 @@ fn dm_rail_row(room: &yapfast_core::chat::ChatRoom) -> ServerRow {
 fn rail(
     state: &AppState,
     rooms_by_id: &HashMap<&str, &yapfast_core::chat::ChatRoom>,
-    open_folders: &std::collections::BTreeSet<String>,
+    layout: &Layout,
 ) -> Vec<ServerRow> {
     let mut pinned = HashSet::new();
     let mut rail: Vec<_> = state
@@ -5406,16 +5420,27 @@ fn rail(
         divider: true,
         ..Default::default()
     });
-    rail.extend(rail_rows(state, rooms_by_id, open_folders));
+    let servers = layout.server_layout.arranged(&state.servers);
+    rail.extend(rail_rows_with_servers(state, rooms_by_id, &layout.open_folders, &servers));
     rail
 }
 
 /// The rail's rows: each server, and each folder with its servers after it
 /// while it's open.
+#[cfg(test)]
 pub(super) fn rail_rows(
     state: &AppState,
     rooms_by_id: &HashMap<&str, &yapfast_core::chat::ChatRoom>,
     open_folders: &std::collections::BTreeSet<String>,
+) -> Vec<ServerRow> {
+    rail_rows_with_servers(state, rooms_by_id, open_folders, &state.servers)
+}
+
+fn rail_rows_with_servers(
+    state: &AppState,
+    rooms_by_id: &HashMap<&str, &yapfast_core::chat::ChatRoom>,
+    open_folders: &std::collections::BTreeSet<String>,
+    servers: &[Arc<yapfast_core::chat::ChatServer>],
 ) -> Vec<ServerRow> {
     // A server's channels: whether any is unread, and its mentions. One its
     // channel list leaves out, or a Discord voice channel's chat, marks it
@@ -5446,8 +5471,8 @@ pub(super) fn rail_rows(
     let in_call = |server: &yapfast_core::chat::ChatServer| {
         call.is_some_and(|room| server.channels.iter().any(|channel| channel == room))
     };
-    let mut rows = Vec::with_capacity(state.servers.len());
-    let mut servers = state.servers.iter().peekable();
+    let mut rows = Vec::with_capacity(servers.len());
+    let mut servers = servers.iter().peekable();
     while let Some(server) = servers.next() {
         let Some(folder) = &server.folder else {
             let (unread, mentions) = marks(server);

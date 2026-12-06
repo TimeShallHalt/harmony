@@ -491,6 +491,8 @@ pub(crate) async fn call(
         // The voice connection dropped, and the call ends when `lost` comes
         // unless Discord says it moved the call meanwhile.
         let mut dropped = false;
+        // The share bypass may be turned off mid-call, its tiers with it.
+        let mut unrestricted = crate::voice::unrestricted_streaming();
         let lost = tokio::time::sleep(MOVE_GRACE);
         tokio::pin!(lost);
         loop {
@@ -1072,7 +1074,22 @@ pub(crate) async fn call(
                     }
                 }
                 () = cameras.shown.notified() => {}
-                _ = ticks.tick() => {}
+                _ = ticks.tick() => {
+                    let now_unrestricted = crate::voice::unrestricted_streaming();
+                    if now_unrestricted != unrestricted {
+                        unrestricted = now_unrestricted;
+                        let limits = stream_limits(&discord_states.borrow(), guild);
+                        if limits != state.stream_limits {
+                            state.stream_limits = limits;
+                            if limits.constrain(state.quality) != state.quality && let Some(stopped) = share.take() {
+                                stopped.stop(discord, state);
+                                starting = None;
+                                state.warning = Some("Stream quality limits changed. Choose a supported quality to share again.".into());
+                            }
+                            snapshots.send_replace(state.clone());
+                        }
+                    }
+                }
             }
         }
         drop(speakers);
@@ -1261,6 +1278,12 @@ fn moved_to(state: &mut State, snapshot: &Snapshot, guild: &str, channel: &str) 
 fn stream_limits(snapshot: &Snapshot, guild: &str) -> StreamLimits {
     if snapshot.status != Status::Online {
         return StreamLimits::default();
+    }
+    // The account's tier is a client-side gate in Discord's client, which the
+    // High Quality Screensharing bypass answers with Nitro; Discord's stream
+    // server takes the size and bitrate a sender announces.
+    if crate::voice::unrestricted_streaming() {
+        return StreamLimits::nitro();
     }
     let premium = snapshot
         .account
