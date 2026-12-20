@@ -1,5 +1,8 @@
 # Harmony
 
+> [!WARNING]
+> Harmony is an unofficial Discord client. Using a personal account with Harmony can lead to account suspension or termination. See [Discord’s policy on automated user accounts](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots).
+
 Private development customization of [Yapfast](https://github.com/yapfast/yapfast), a native Rust/Slint Discord client.
 
 - [Customization overview](HARMONY.md)
