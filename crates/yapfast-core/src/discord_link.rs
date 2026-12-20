@@ -56,7 +56,7 @@ async fn with_token(token: String, progress: impl Fn(Progress)) {
         let api = Api::new(token.clone())?;
         api.learn_build_number().await;
         api.me().await?;
-        token::store(&token)
+        token::store_login(&token)
     };
     progress(match checked.await {
         Ok(()) => Progress::Linked,
@@ -85,7 +85,7 @@ async fn run(progress: impl Fn(Progress)) {
         })
     })
     .await;
-    progress(match linked.and_then(|login| token::store(&login)) {
+    progress(match linked.and_then(|login| token::store_login(&login)) {
         Ok(()) => Progress::Linked,
         Err(error) => match error.downcast_ref::<Stopped>() {
             Some(Stopped::Expired) => Progress::Expired,

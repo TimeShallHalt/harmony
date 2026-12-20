@@ -82,7 +82,33 @@ pub fn store(token: &str) -> Result<()> {
         .map_err(|_| anyhow!("could not save the token in the OS credential store"))
 }
 
+// Each account runs in its own process. Never write an unsaved login to disk.
+#[cfg(target_os = "linux")]
+static SESSION: Mutex<Option<String>> = Mutex::new(None);
+
+/// Allow interactive login even when the desktop Secret Service is unavailable.
+/// The probe and legacy migration still require a durable write.
+pub fn store_login(token: &str) -> Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    return store(token);
+
+    #[cfg(target_os = "linux")]
+    {
+        let token = clean(token)?;
+        let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        if session.is_some() || store(&token).is_err() {
+            tracing::warn!("Using a session-only Discord login. Unlock the Linux keyring to save future logins.");
+            *session = Some(token);
+        }
+        Ok(())
+    }
+}
+
 pub fn load() -> Result<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(token) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(token);
+    }
     if crate::client::test_server().is_some() {
         return test_link()
             .lock()
@@ -116,6 +142,10 @@ pub(crate) fn cache_key() -> Result<crate::cache::Key> {
     if crate::client::test_server().is_some() {
         return Ok([7; 32]);
     }
+    #[cfg(target_os = "linux")]
+    if SESSION.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        bail!("session-only Discord login");
+    }
     let entry = profile_entry(CACHE_KEY)?;
     match entry.get_password() {
         Ok(hex) => {
@@ -135,6 +165,8 @@ pub(crate) fn cache_key() -> Result<crate::cache::Key> {
 }
 
 pub fn forget() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    SESSION.lock().unwrap_or_else(|e| e.into_inner()).take();
     crate::cache::forget();
     if crate::client::test_server().is_some() {
         *test_link()

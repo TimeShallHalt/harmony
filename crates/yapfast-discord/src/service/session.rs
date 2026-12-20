@@ -182,7 +182,7 @@ async fn relogin(api: &Api, token: &str) {
     let token = token.to_owned();
     let stored = tokio::task::spawn_blocking(move || {
         cache::relogin(&token);
-        token::store(&token)
+        token::store_login(&token)
     })
     .await;
     if let Ok(Err(error)) = stored {

@@ -2878,13 +2878,6 @@ export component YapfastWindow inherits Window {
         link-discord-token(token) => { root.link-discord-token(token); }
         open-discord-captcha => { root.open-discord-captcha(); }
     }
-    if !root.workspace && root.accounts-available: ActionButton {
-        x: 14px; y: root.height - self.height - 14px;
-        text: "Switch accounts"; icon: @image-url("icons/users.svg");
-        small: true; ghost: true;
-        clicked => { root.open-account-switcher(); }
-    }
-
     HorizontalLayout {
         x: ClientStyle.panel-gap; width: root.width - 2 * ClientStyle.panel-gap;
         y: root.title-height + ClientStyle.panel-gap;
