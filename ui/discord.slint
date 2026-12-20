@@ -20,7 +20,7 @@ export component DiscordBadge inherits Rectangle {
     }
 }
 
-// Linking Discord by QR code: the risk to the account first, then the code to
+// Linking Discord by QR code: show the code to
 // scan with the phone app, then who scanned it while they confirm. A token
 // pasted instead links without the phone. The phase is 0 before linking, 1
 // while Yapfast gets a code, 2 showing it, 3 once it's scanned, 4 when linking
@@ -41,27 +41,11 @@ export component DiscordLinkPanel inherits VerticalLayout {
     spacing: 16px;
     if root.phase == 0 || root.phase == 4: VerticalLayout {
         spacing: 12px;
-        Rectangle {
-            min-height: warning.preferred-height;
-            background: Theme.danger.with-alpha(0.1); border-radius: 8px;
-            border-width: 1px; border-color: Theme.danger.with-alpha(0.35);
-            warning := HorizontalLayout {
-                padding: 12px; spacing: 10px;
-                VerticalLayout {
-                    alignment: start;
-                    Image { source: @image-url("icons/triangle-alert.svg"); width: 18px; height: 18px; colorize: Theme.danger; }
-                }
-                Text {
-                    text: "Discord doesn't allow apps like Harmony on personal accounts. Linking puts your account at some risk of being suspended.";
-                    color: Theme.text; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1;
-                }
-            }
-        }
         if root.phase == 4: Text { text: root.note; color: Theme.danger; font-size: 14px; wrap: word-wrap; }
         HorizontalLayout {
-            alignment: start; spacing: 8px;
+            alignment: center; spacing: 8px;
             ActionButton {
-                text: root.phase == 4 && !root.token-open ? "Try again" : "Show the code"; primary: !root.token-open;
+                text: root.phase == 4 && !root.token-open ? "Try again" : "Show QR code"; primary: !root.token-open;
                 clicked => { root.begin(); }
             }
             if !root.token-open: ActionButton {

@@ -1,3 +1,4 @@
+import { BuildInfo } from "yapfast/build-info.slint";
 import { ScrollView } from "scrollview.slint";
 import { Theme, Label } from "theme.slint";
 import { ActionButton, TextField, Banner } from "controls.slint";
@@ -24,6 +25,7 @@ export component SignInScreen inherits Rectangle {
     callback login;
     callback restore;
     callback explore-preview;
+    callback discord-web;
     callback link-discord;
     callback link-discord-token(string);
     callback open-discord-captcha;
@@ -55,13 +57,25 @@ export component SignInScreen inherits Rectangle {
                         if !root.matrix-build: VerticalLayout {
                             spacing: 8px; horizontal-stretch: 1; min-width: 300px;
                             Text { text: "Sign in to Harmony"; color: Theme.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
-                            Text { text: "Link your Discord account with your phone."; color: Theme.secondary; horizontal-alignment: center; wrap: word-wrap; }
+                            Text { text: "Scan a QR code with Discord on your phone or use a token."; color: Theme.secondary; horizontal-alignment: center; wrap: word-wrap; }
                             Rectangle { height: 12px; }
                             if !root.busy: DiscordLinkPanel {
                                 phase: root.link-phase; code: root.link-code; name: root.link-name; note: root.link-note;
                                 begin => { root.link-discord(); }
                                 reopen => { root.open-discord-captcha(); }
                                 link-token(token) => { root.link-discord-token(token); }
+                            }
+                            if !root.busy && (root.link-phase == 0 || root.link-phase == 4): VerticalLayout {
+                                spacing: 8px; padding-top: 10px;
+                                Rectangle { height: 1px; background: Theme.secondary.with-alpha(0.2); }
+                                ActionButton {
+                                    text: "Sign in to Discord in browser";
+                                    clicked => { root.discord-web(); }
+                                }
+                                Text {
+                                    text: "Opens Discord Web. Harmony stays signed out.";
+                                    color: Theme.secondary; font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
+                                }
                             }
                             if root.notice != "" && (root.busy || root.link-phase == 0): Text {
                                 text: root.notice; color: root.busy ? Theme.secondary : Theme.danger; font-size: 15px; wrap: word-wrap;
@@ -104,6 +118,9 @@ export component SignInScreen inherits Rectangle {
                         }
                     }
                 }
+            }
+            if BuildInfo.release-label != "": Text {
+                text: BuildInfo.release-label; color: Theme.secondary; font-size: 12px; horizontal-alignment: center;
             }
         }
     }

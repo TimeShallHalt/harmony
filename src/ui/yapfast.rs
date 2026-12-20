@@ -12,6 +12,8 @@ pub(super) fn window() -> Result<YapfastWindow, slint::PlatformError> {
     style.set_enabled(enabled());
     let build = crate::build_info::current();
     let shown = window.global::<BuildInfo>();
+    let release = crate::build_info::BuildInfo::current();
+    shown.set_release_label(format!("Harmony {} · Build {}", release.version, release.build_id).into());
     shown.set_headline(build.headline().into());
     shown.set_channel(build.channel().label().into());
     shown.set_details(build.details().into());

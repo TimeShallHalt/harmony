@@ -4,6 +4,7 @@ import { Theme, Tip } from "../theme.slint";
 // An empty `headline` means it isn't known, as in the tests' windows.
 export global BuildInfo {
     in property <string> headline;
+    in property <string> release-label;
     /// Stable, Nightly, Pre-release or Development build.
     in property <string> channel;
     /// The commit and day, after the channel.
